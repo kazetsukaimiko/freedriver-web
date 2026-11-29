@@ -263,7 +263,7 @@ def collect_pack(live: dict, work: Path) -> str:
     try:
         changed = review.changed_name_status(base_sha, head_sha)
         neighbors = review.collect_neighbors([path for _status, path in changed])
-        pack = review.build_pack(
+        pack, _truncated = review.build_pack(
             title=str(live.get("title") or ""),
             body=str(live.get("body") or ""),
             base_sha=base_sha,
@@ -272,10 +272,21 @@ def collect_pack(live: dict, work: Path) -> str:
         )
     finally:
         os.chdir(previous)
-    blocked = review.collection_block(len(changed), len(neighbors), len(pack.encode("utf-8")))
-    if blocked or "[pack truncated]" in pack or "[diff truncated]" in pack:
-        die(f"collection stopped at {blocked or 'truncated'}")
+    # File-count caps stay hard stops. A pack already held to the character cap,
+    # including one whose own source contains the truncation markers, is reviewed.
+    refusal = collection_refusal(len(changed), len(neighbors))
+    if refusal:
+        die(f"collection stopped at {refusal}")
     return pack
+
+
+def collection_refusal(changed_count: int, neighbor_count: int) -> str | None:
+    """Hard stops only. Truncation is build_pack's bool, never a search of pack text."""
+    if changed_count > review.MAX_CHANGED_FILES:
+        return "file-count"
+    if neighbor_count > review.MAX_NEIGHBOR_FILES:
+        return "neighbor-count"
+    return None
 
 
 def cmd_pending() -> None:
@@ -747,6 +758,36 @@ def run_self_tests() -> None:
             die("reviewer-named member was extracted")
         if reviewer.read_text(encoding="utf-8") != "ORIGINAL":
             die("reviewer-named member modified the trusted reviewer")
+        linked = _zip_with([(PACK_MEMBER, b"link", 0o120777)])
+        try:
+            inspect_archive(linked, allowed_name=PACK_MEMBER, dest_dir=root / "link", trusted_dir=trusted)
+        except ShadowStop as error:
+            if error.reason != "member-kind":
+                die(f"symlink member reason {error.reason}")
+        else:
+            die("symlink member was extracted")
+        traversal = _zip_with([(f"../{PACK_MEMBER}", b"x", 0o100644)])
+        try:
+            inspect_archive(traversal, allowed_name=PACK_MEMBER, dest_dir=root / "traverse", trusted_dir=trusted)
+        except ShadowStop:
+            pass
+        else:
+            die("traversal member was extracted")
+        duplicate = _zip_with([(PACK_MEMBER, b"a", 0o100644), (PACK_MEMBER, b"b", 0o100644)])
+        try:
+            inspect_archive(duplicate, allowed_name=PACK_MEMBER, dest_dir=root / "dup", trusted_dir=trusted)
+        except ShadowStop as error:
+            if error.reason != "member-count":
+                die(f"duplicate member reason {error.reason}")
+        else:
+            die("duplicate member was extracted")
+        try:
+            inspect_archive(good, allowed_name=PACK_MEMBER, dest_dir=trusted / "nested", trusted_dir=trusted)
+        except ShadowStop as error:
+            if error.reason != "dest-inside-trusted":
+                die(f"trusted dest reason {error.reason}")
+        else:
+            die("archive extracted inside the trusted checkout")
     passed = consumer_plan(
         {"id": 9, "name": SHADOW_WORKFLOW, "path": SHADOW_WORKFLOW_PATH, "repository_full_name": review.ALLOWED_REPOSITORY},
         {
@@ -818,36 +859,23 @@ def run_self_tests() -> None:
     absent = consumer_plan(None, None, None, [], [])
     if absent.get("action") != "none":
         die("missing handoff must take no action")
-        linked = _zip_with([(PACK_MEMBER, b"link", 0o120777)])
-        try:
-            inspect_archive(linked, allowed_name=PACK_MEMBER, dest_dir=root / "link", trusted_dir=trusted)
-        except ShadowStop as error:
-            if error.reason != "member-kind":
-                die(f"symlink member reason {error.reason}")
-        else:
-            die("symlink member was extracted")
-        traversal = _zip_with([(f"../{PACK_MEMBER}", b"x", 0o100644)])
-        try:
-            inspect_archive(traversal, allowed_name=PACK_MEMBER, dest_dir=root / "traverse", trusted_dir=trusted)
-        except ShadowStop:
-            pass
-        else:
-            die("traversal member was extracted")
-        duplicate = _zip_with([(PACK_MEMBER, b"a", 0o100644), (PACK_MEMBER, b"b", 0o100644)])
-        try:
-            inspect_archive(duplicate, allowed_name=PACK_MEMBER, dest_dir=root / "dup", trusted_dir=trusted)
-        except ShadowStop as error:
-            if error.reason != "member-count":
-                die(f"duplicate member reason {error.reason}")
-        else:
-            die("duplicate member was extracted")
-        try:
-            inspect_archive(good, allowed_name=PACK_MEMBER, dest_dir=trusted / "nested", trusted_dir=trusted)
-        except ShadowStop as error:
-            if error.reason != "dest-inside-trusted":
-                die(f"trusted dest reason {error.reason}")
-        else:
-            die("archive extracted inside the trusted checkout")
+    marker_pack, marker_cut = review.finish_pack(
+        "file content says [pack truncated] and [diff truncated]\n"
+    )
+    if marker_cut or "[pack truncated]" not in marker_pack or "[diff truncated]" not in marker_pack:
+        die("marker strings in file content were treated as a cap")
+    at_cap, at_cap_cut = review.finish_pack("y" * review.MAX_PACK_CHARS)
+    if at_cap_cut or len(at_cap) != review.MAX_PACK_CHARS:
+        die("pack at the cap was cut")
+    over, over_cut = review.finish_pack("z" * (review.MAX_PACK_CHARS + 1))
+    if not over_cut or not over.endswith("[pack truncated]\n") or len(over) <= review.MAX_PACK_CHARS:
+        die("pack over the cap did not report truncation")
+    if collection_refusal(1, 1) is not None:
+        die("in-cap collection was refused")
+    if collection_refusal(review.MAX_CHANGED_FILES + 1, 0) != "file-count":
+        die("file-count cap was not a hard stop")
+    if collection_refusal(0, review.MAX_NEIGHBOR_FILES + 1) != "neighbor-count":
+        die("neighbor-count cap was not a hard stop")
     print("shadow self-test OK")
 
 

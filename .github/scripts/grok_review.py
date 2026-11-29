@@ -266,6 +266,13 @@ def render_files(paths: list[str], heading: str) -> str:
     return "".join(chunks)
 
 
+def finish_pack(pack: str) -> tuple[str, bool]:
+    """Hold a pack to the character cap. The bool is the truncation, not a scan of the text."""
+    if len(pack) <= MAX_PACK_CHARS:
+        return pack, False
+    return pack[:MAX_PACK_CHARS] + "\n\n[pack truncated]\n", True
+
+
 def build_pack(
     *,
     title: str,
@@ -273,7 +280,7 @@ def build_pack(
     base_sha: str,
     head_sha: str,
     changed: list[tuple[str, str]],
-) -> str:
+) -> tuple[str, bool]:
     changed_paths = [path for _status, path in changed]
     neighbors = collect_neighbors(changed_paths)
     existing_changed = [path for path in changed_paths if Path(path).is_file()]
@@ -304,18 +311,16 @@ def build_pack(
         )
     )
     pack = "".join(parts)
-    if len(pack) <= MAX_PACK_CHARS:
-        return pack
+    held, truncated = finish_pack(pack)
+    if not truncated:
+        return held, False
     # Prefer touched files over neighbors if the pack is too large.
     parts = parts[:-1]
     parts.append(
         "\n===== ONE-LEVEL-OUT NEIGHBORS =====\n"
         "[truncated: pack exceeded size cap; neighbors omitted. Touched files above are still full.]\n"
     )
-    pack = "".join(parts)
-    if len(pack) > MAX_PACK_CHARS:
-        pack = pack[:MAX_PACK_CHARS] + "\n\n[pack truncated]\n"
-    return pack
+    return finish_pack("".join(parts))
 
 
 def review_mode(explicit: str | None) -> str:
@@ -633,7 +638,7 @@ def cmd_review(mode: str) -> None:
 
     prompt = load_prompt(mode)
     changed = changed_name_status(base_sha, head_sha)
-    pack = build_pack(
+    pack, _truncated = build_pack(
         title=title,
         body=body,
         base_sha=base_sha,
@@ -664,7 +669,7 @@ def cmd_pack_only() -> None:
     base_sha = require_env("BASE_SHA")
     head_sha = require_env("HEAD_SHA")
     changed = changed_name_status(base_sha, head_sha)
-    pack = build_pack(
+    pack, _truncated = build_pack(
         title=title,
         body=body,
         base_sha=base_sha,
