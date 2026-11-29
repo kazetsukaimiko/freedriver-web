@@ -33,6 +33,14 @@ DID_NOT_RUN = (
     "Security Review did not run",
     "Principled Engineering Review did not run",
 )
+REVIEW_CHECKS = (
+    "Security Review",
+    "Principled Engineering Review",
+)
+SHADOW_STATUS_FOR = {
+    "Security Review (next)": "Security Review",
+    "Principled Engineering Review (next)": "Principled Engineering Review",
+}
 
 
 def skip_reason(
@@ -73,6 +81,66 @@ def skip_reason(
         if re.search(r"(?im)^(?:\*\*)?verdict(?:\*\*)?:\s*`?request-changes`?\s*$", body):
             return "request-changes"
     return None
+
+
+def status_as_check(status: dict) -> dict:
+    state = status.get("state")
+    name = status.get("context")
+    if state == "success":
+        return {"name": name, "status": "completed", "conclusion": "success"}
+    if state == "pending":
+        return {"name": name, "status": "pending", "conclusion": None}
+    return {"name": name, "status": "completed", "conclusion": "failure"}
+
+
+def merge_check_results(check_runs: list[dict], statuses: list[dict]) -> list[dict]:
+    """Check runs win. A commit status fills a context that has no check run."""
+    by_name: dict[str, dict] = {}
+    for run in check_runs:
+        name = run.get("name")
+        if name:
+            by_name[str(name)] = run
+    filled: set[str] = set()
+    for status in statuses:
+        context = str(status.get("context") or "")
+        if not context or context in by_name or context in filled:
+            continue
+        filled.add(context)
+        by_name[context] = status_as_check(status)
+    return list(by_name.values())
+
+
+def shadow_decision(
+    *,
+    pr: dict,
+    checks: list[dict],
+    statuses: list[dict],
+    head_sha: str,
+    engineering_text: str,
+    security_text: str,
+) -> str:
+    """Decide what the draft step would do if the next statuses were the required reviews.
+
+    The result is a log line. The caller does not mark the pull request ready.
+    """
+    mapped = [run for run in checks if run.get("name") not in REVIEW_CHECKS]
+    for context, production_name in SHADOW_STATUS_FOR.items():
+        state = None
+        for status in statuses:
+            if status.get("context") == context and status.get("state"):
+                state = str(status["state"])
+                break
+        if state is None:
+            continue
+        mapped.append(status_as_check({"context": production_name, "state": state}))
+    reviews = [
+        {"commit_id": head_sha, "body": engineering_text or ""},
+        {"commit_id": head_sha, "body": security_text or ""},
+    ]
+    reason = skip_reason(pr, mapped, reviews, head_sha)
+    if reason is None:
+        return "would-ready"
+    return reason
 
 
 def die(message: str, code: int = 1) -> None:
@@ -208,6 +276,61 @@ def cmd_self_test() -> None:
         die("self-test: pr-ready-when-green requests nobody")
     if "sync_label(repo, number, token" not in run_source:
         die("self-test: pr-ready-when-green sets manual-review in the same run")
+    status_only = merge_check_results(
+        [run for run in green if run["name"] != "Security Review"],
+        [{"context": "Security Review", "state": "success"}],
+    )
+    if skip_reason(pr, status_only, reviews, sha) is not None:
+        die("self-test: status-only Security Review")
+    pending_status = merge_check_results(
+        [run for run in green if run["name"] != "Security Review"],
+        [{"context": "Security Review", "state": "pending"}],
+    )
+    if skip_reason(pr, pending_status, reviews, sha) != "pending:Security Review":
+        die("self-test: pending status")
+    shadow_gap = merge_check_results(
+        [run for run in green if run["name"] != "Security Review"],
+        [{"context": "Security Review (next)", "state": "success"}],
+    )
+    if skip_reason(pr, shadow_gap, reviews, sha) != "missing:Security Review":
+        die("self-test: shadow status must leave the production check missing")
+    shadow_statuses = [
+        {"context": "Principled Engineering Review (next)", "state": "success"},
+        {"context": "Security Review (next)", "state": "success"},
+    ]
+    other_checks = [run for run in green if run["name"] not in REVIEW_CHECKS]
+    if shadow_decision(
+        pr=pr,
+        checks=other_checks,
+        statuses=shadow_statuses,
+        head_sha=sha,
+        engineering_text="approve-as-is\n",
+        security_text="Verdict: approve-as-is\n",
+    ) != "would-ready":
+        die("self-test: shadow dry-run would-ready")
+    if shadow_decision(
+        pr=pr,
+        checks=other_checks,
+        statuses=[
+            {"context": "Principled Engineering Review (next)", "state": "success"},
+            {"context": "Security Review (next)", "state": "failure"},
+        ],
+        head_sha=sha,
+        engineering_text="approve-as-is\n",
+        security_text="",
+    ) != "red:Security Review":
+        die("self-test: shadow dry-run failed security")
+    if shadow_decision(
+        pr=pr,
+        checks=other_checks,
+        statuses=shadow_statuses[:1],
+        head_sha=sha,
+        engineering_text="approve-as-is\n",
+        security_text="",
+    ) != "missing:Security Review":
+        die("self-test: shadow dry-run missing verdict")
+    if "shadow_decision" in run_source:
+        die("self-test: production ready path ignores the shadow decision")
     print("self-test OK")
 
 
@@ -271,6 +394,8 @@ def cmd_run() -> None:
         return
     number = pr["number"]
     checks = paginate(f"{GITHUB_API}/repos/{repo}/commits/{sha}/check-runs?per_page=100", token)
+    statuses = paginate(f"{GITHUB_API}/repos/{repo}/commits/{sha}/statuses?per_page=100", token)
+    checks = merge_check_results(checks, statuses)
     reviews = paginate(f"{GITHUB_API}/repos/{repo}/pulls/{number}/reviews?per_page=100", token)
     reason = skip_reason(pr, checks, reviews, sha)
     if reason:
