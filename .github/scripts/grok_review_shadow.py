@@ -221,6 +221,32 @@ def inspect_archive(
     return data
 
 
+def hold_to_byte_cap(pack: str) -> str:
+    """The pack handed to the zip always fits the byte cap, marker included.
+
+    Character truncation can still be over the byte cap, and so can a shorter
+    pack of multi-byte text. This is the one place that cuts for transport.
+    """
+    cap = review.MAX_COLLECTION_BYTES
+    raw = pack.encode("utf-8")
+    if len(raw) <= cap:
+        return pack
+    marker = "\n\n[pack truncated]\n"
+    marker_bytes = marker.encode("utf-8")
+    budget = cap - len(marker_bytes)
+    if budget < 1:
+        die("byte cap is smaller than the truncation marker")
+    # Drop a split code point at the cut. The marker then fits in the cap.
+    text = raw[:budget].decode("utf-8", errors="ignore")
+    held = text + marker
+    while len(held.encode("utf-8")) > cap and text:
+        text = text[:-1]
+        held = text + marker
+    if len(held.encode("utf-8")) > cap:
+        die("could not hold the pack to the byte cap")
+    return held
+
+
 def build_pack_zip(pack: str) -> bytes:
     if len(pack.encode("utf-8")) > review.MAX_COLLECTION_BYTES:
         die("pack exceeds the byte cap")
@@ -277,7 +303,7 @@ def collect_pack(live: dict, work: Path) -> str:
     refusal = collection_refusal(len(changed), len(neighbors))
     if refusal:
         die(f"collection stopped at {refusal}")
-    return pack
+    return hold_to_byte_cap(pack)
 
 
 def collection_refusal(changed_count: int, neighbor_count: int) -> str | None:
@@ -876,6 +902,29 @@ def run_self_tests() -> None:
         die("file-count cap was not a hard stop")
     if collection_refusal(0, review.MAX_NEIGHBOR_FILES + 1) != "neighbor-count":
         die("neighbor-count cap was not a hard stop")
+    over_chars, _over_cut = review.finish_pack("z" * (review.MAX_PACK_CHARS + 1))
+    multi = "é" * 150_000
+    _multi_text, multi_cut = review.finish_pack(multi)
+    if multi_cut or len(multi.encode("utf-8")) <= review.MAX_COLLECTION_BYTES:
+        die("multi-byte sample was not under the character cap and over the byte cap")
+    with __import__("tempfile").TemporaryDirectory() as transport_tmp:
+        transport = Path(transport_tmp)
+        for label, sample in (("character-cap", over_chars), ("multi-byte", multi)):
+            held = hold_to_byte_cap(sample)
+            raw = held.encode("utf-8")
+            if len(raw) > review.MAX_COLLECTION_BYTES or not held.endswith("[pack truncated]\n"):
+                die(f"{label} pack was not held to the byte cap")
+            blob = build_pack_zip(held)
+            trusted = transport / f"trusted-{label}"
+            trusted.mkdir()
+            data = inspect_archive(
+                blob,
+                allowed_name=PACK_MEMBER,
+                dest_dir=transport / f"out-{label}",
+                trusted_dir=trusted,
+            )
+            if data != raw or review.collection_block(0, 0, len(data)):
+                die(f"{label} pack failed the evaluate byte check")
     print("shadow self-test OK")
 
 
