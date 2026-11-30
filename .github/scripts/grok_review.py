@@ -41,6 +41,18 @@ MAX_FILE_BYTES = 256 * 1024
 MAX_DIFF_CHARS = 80_000
 MAX_PACK_CHARS = 220_000
 MAX_REVIEW_CHARS = 65_000
+# Shadow collection stops at these caps. The job timeout is the wall-clock cap.
+MAX_CHANGED_FILES = 200
+MAX_NEIGHBOR_FILES = 200
+MAX_COLLECTION_BYTES = MAX_PACK_CHARS
+ALLOWED_REPOSITORY = "kazetsukaimiko/freedriver-web"
+VERDICT_VALUES = (
+    "approve-as-is",
+    "approve-with-tickets",
+    "comment",
+    "request-changes",
+)
+SECURITY_PASS_VALUES = frozenset({"approve-as-is", "approve-with-tickets", "comment"})
 SKIP_DIR_PARTS = {".git", "target", "node_modules", ".idea", "dist", ".cursor"}
 SKIP_SUFFIXES = {
     ".png",
@@ -254,6 +266,13 @@ def render_files(paths: list[str], heading: str) -> str:
     return "".join(chunks)
 
 
+def finish_pack(pack: str) -> tuple[str, bool]:
+    """Hold a pack to the character cap. The bool is the truncation, not a scan of the text."""
+    if len(pack) <= MAX_PACK_CHARS:
+        return pack, False
+    return pack[:MAX_PACK_CHARS] + "\n\n[pack truncated]\n", True
+
+
 def build_pack(
     *,
     title: str,
@@ -261,7 +280,7 @@ def build_pack(
     base_sha: str,
     head_sha: str,
     changed: list[tuple[str, str]],
-) -> str:
+) -> tuple[str, bool]:
     changed_paths = [path for _status, path in changed]
     neighbors = collect_neighbors(changed_paths)
     existing_changed = [path for path in changed_paths if Path(path).is_file()]
@@ -292,18 +311,16 @@ def build_pack(
         )
     )
     pack = "".join(parts)
-    if len(pack) <= MAX_PACK_CHARS:
-        return pack
+    held, truncated = finish_pack(pack)
+    if not truncated:
+        return held, False
     # Prefer touched files over neighbors if the pack is too large.
     parts = parts[:-1]
     parts.append(
         "\n===== ONE-LEVEL-OUT NEIGHBORS =====\n"
         "[truncated: pack exceeded size cap; neighbors omitted. Touched files above are still full.]\n"
     )
-    pack = "".join(parts)
-    if len(pack) > MAX_PACK_CHARS:
-        pack = pack[:MAX_PACK_CHARS] + "\n\n[pack truncated]\n"
-    return pack
+    return finish_pack("".join(parts))
 
 
 def review_mode(explicit: str | None) -> str:
@@ -334,8 +351,9 @@ def load_prompt(mode: str) -> str:
 
 def normalize_review_line(line: str) -> str:
     text = line.strip()
+    text = re.sub(r"^#+\s*", "", text)
     text = re.sub(r"^[-*]\s+", "", text)
-    text = text.replace("**", "").replace("`", "").strip()
+    text = text.replace("**", "").replace("`", "").replace("__", "").strip()
     return text
 
 
@@ -348,6 +366,163 @@ def security_job_fails(review: str) -> bool:
         if re.fullmatch(r"verdict:\s*request-changes", text, flags=re.IGNORECASE):
             return True
     return False
+
+
+def severity_block(review: str) -> bool:
+    """True when a finding line is exactly Severity: block."""
+    for line in (review or "").splitlines():
+        text = normalize_review_line(line)
+        if re.fullmatch(r"severity:\s*block", text, flags=re.IGNORECASE):
+            return True
+    return False
+
+
+def _normalized_lines(review: str) -> list[str]:
+    return [normalize_review_line(line) for line in (review or "").splitlines()]
+
+
+def _verdict_value(text: str) -> str | None:
+    match = re.fullmatch(
+        r"verdict:\s*(" + "|".join(VERDICT_VALUES) + r")",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if match is None:
+        return None
+    return match.group(1).lower()
+
+
+def _bare_verdict(text: str) -> str | None:
+    lowered = text.lower()
+    if lowered in VERDICT_VALUES:
+        return lowered
+    return None
+
+
+def _previous_content(lines: list[str], index: int) -> int | None:
+    cursor = index - 1
+    while cursor >= 0 and lines[cursor] == "":
+        cursor -= 1
+    if cursor < 0:
+        return None
+    return cursor
+
+
+def _line_is_verdict(text: str, mode: str) -> bool:
+    if _verdict_value(text) is not None:
+        return True
+    if mode == ENGINEERING_MODE and (_bare_verdict(text) is not None or re.fullmatch(r"verdict:?", text, flags=re.IGNORECASE)):
+        return True
+    return False
+
+
+def parse_review_verdict(review: str, mode: str) -> str | None:
+    """Return the one recognized final verdict, or None when the text is rejected.
+
+    Security accepts only a final `Verdict: value` line. Engineering also accepts
+    a bare verdict on the final line, or a Verdict heading followed by the value.
+    Only blank lines may follow the verdict. An earlier verdict line is a repeat.
+    """
+    if mode not in REVIEW_MODES:
+        return None
+    lines = _normalized_lines(review)
+    while lines and lines[-1] == "":
+        lines.pop()
+    if not lines:
+        return None
+    last = lines[-1]
+    verdict = _verdict_value(last)
+    consumed_through = len(lines) - 1
+    if verdict is None and mode == ENGINEERING_MODE:
+        verdict = _bare_verdict(last)
+        if verdict is not None:
+            heading_at = _previous_content(lines, len(lines) - 1)
+            if heading_at is not None and re.fullmatch(r"verdict:?", lines[heading_at], flags=re.IGNORECASE):
+                consumed_through = heading_at
+    if verdict is None:
+        return None
+    earlier = lines[:consumed_through]
+    if any(_line_is_verdict(line, mode) for line in earlier):
+        return None
+    return verdict
+
+
+def security_review_passes(review: str) -> bool:
+    """Security passes only on one approving final verdict and no Severity: block line."""
+    if severity_block(review):
+        return False
+    return parse_review_verdict(review, SECURITY_MODE) in SECURITY_PASS_VALUES
+
+
+def engineering_review_passes(review: str) -> bool:
+    """Engineering passes when one recognized verdict closes the review, findings included."""
+    return parse_review_verdict(review, ENGINEERING_MODE) is not None
+
+
+def status_for_text(mode: str, review: str | None) -> str:
+    """Success or failure for a shadow status. Empty and rejected text fail closed."""
+    if mode == SECURITY_MODE:
+        return "success" if review and security_review_passes(review) else "failure"
+    if mode == ENGINEERING_MODE:
+        return "success" if review and engineering_review_passes(review) else "failure"
+    return "failure"
+
+
+def collection_block(changed_count: int, neighbor_count: int, total_bytes: int) -> str | None:
+    """Name the collection cap that stopped the pack, or None when the pack is inside every cap."""
+    if changed_count > MAX_CHANGED_FILES:
+        return "file-count"
+    if neighbor_count > MAX_NEIGHBOR_FILES:
+        return "neighbor-count"
+    if total_bytes > MAX_COLLECTION_BYTES:
+        return "bytes"
+    return None
+
+
+def identity_problem(
+    *,
+    repository: str,
+    event_name: str,
+    record_repository: str,
+    record_pr: int | None,
+    record_sha: str,
+    live_pr: dict | None,
+) -> str | None:
+    """Reject a review whose live pull request is not the recorded same-repository head."""
+    if repository != ALLOWED_REPOSITORY or record_repository != ALLOWED_REPOSITORY:
+        return "wrong-repository"
+    if event_name != "pull_request":
+        return "event"
+    if not isinstance(live_pr, dict):
+        return "no-pr"
+    if live_pr.get("state") != "open":
+        return "closed"
+    if record_pr is None or live_pr.get("number") != record_pr:
+        return "wrong-pr"
+    base = ((live_pr.get("base") or {}).get("ref")) or ""
+    if base != "main":
+        return "base"
+    head = live_pr.get("head") or {}
+    head_repo = ((head.get("repo") or {}).get("full_name")) or ""
+    if head_repo != ALLOWED_REPOSITORY:
+        return "fork"
+    if (head.get("sha") or "") != record_sha:
+        return "moved-head"
+    return None
+
+
+def select_branch_pr(pulls: object) -> tuple[dict | None, str | None]:
+    """Pick the single open pull request from a branch query. Closed and ambiguous results stop."""
+    if not isinstance(pulls, list):
+        return None, "no-pr"
+    open_prs = [pr for pr in pulls if isinstance(pr, dict) and pr.get("state") == "open"]
+    if len(open_prs) > 1:
+        return None, "ambiguous"
+    if len(open_prs) == 1:
+        return open_prs[0], None
+    if any(isinstance(pr, dict) and pr.get("state") == "closed" for pr in pulls):
+        return None, "closed"
+    return None, "no-pr"
 
 
 def completion_text(result: object) -> str | None:
@@ -463,7 +638,7 @@ def cmd_review(mode: str) -> None:
 
     prompt = load_prompt(mode)
     changed = changed_name_status(base_sha, head_sha)
-    pack = build_pack(
+    pack, _truncated = build_pack(
         title=title,
         body=body,
         base_sha=base_sha,
@@ -494,7 +669,7 @@ def cmd_pack_only() -> None:
     base_sha = require_env("BASE_SHA")
     head_sha = require_env("HEAD_SHA")
     changed = changed_name_status(base_sha, head_sha)
-    pack = build_pack(
+    pack, _truncated = build_pack(
         title=title,
         body=body,
         base_sha=base_sha,
@@ -522,8 +697,119 @@ def expect_prompt_rejected(path: Path, mode: str) -> None:
     die(f"{path} was accepted for mode {mode}")
 
 
+def _live_pr(
+    number: int = 883,
+    sha: str = "abc123",
+    *,
+    state: str = "open",
+    base: str = "main",
+    head_repo: str = ALLOWED_REPOSITORY,
+) -> dict:
+    return {
+        "number": number,
+        "state": state,
+        "base": {"ref": base},
+        "head": {"sha": sha, "repo": {"full_name": head_repo}},
+    }
+
+
+def _expect_verdict(review: str, mode: str, expected: str | None, label: str) -> None:
+    got = parse_review_verdict(review, mode)
+    if got != expected:
+        die(f"{label}: expected {expected}, got {got}")
+
+
+def _shadow_rule_self_test() -> None:
+    """Parser, identity, and collection caps used by the shadow review path."""
+    engineering_line = (
+        "The resource import belongs in the api package.\n\n"
+        "Verdict: approve-with-tickets\n"
+    )
+    engineering_heading = (
+        "One finding on the new workflow.\n\n"
+        "### Verdict\n\n"
+        "request-changes\n"
+    )
+    engineering_bare = (
+        "Neighbors cover the service and the resource test.\n\n"
+        "approve-as-is\n"
+    )
+    security_line = "No blocking finding.\n\n**Verdict:** `comment`\n"
+    _expect_verdict(engineering_line, ENGINEERING_MODE, "approve-with-tickets", "engineering verdict line")
+    _expect_verdict(engineering_heading, ENGINEERING_MODE, "request-changes", "engineering heading")
+    _expect_verdict(engineering_bare, ENGINEERING_MODE, "approve-as-is", "engineering bare verdict")
+    _expect_verdict(security_line, SECURITY_MODE, "comment", "security verdict line")
+    _expect_verdict(engineering_bare, SECURITY_MODE, None, "security rejects a bare verdict")
+    _expect_verdict(engineering_heading, SECURITY_MODE, None, "security rejects a heading verdict")
+    trailing = "Verdict: approve-as-is\n\nFiled the follow-up on the card.\n"
+    _expect_verdict(trailing, ENGINEERING_MODE, None, "trailing note")
+    _expect_verdict(trailing, SECURITY_MODE, None, "security trailing note")
+    repeated = "Verdict: approve-as-is\n\nVerdict: request-changes\n"
+    _expect_verdict(repeated, SECURITY_MODE, None, "repeated security verdict")
+    _expect_verdict("Verdict: ship-it\n", SECURITY_MODE, None, "unknown verdict")
+    if security_review_passes("Severity: block\n\nVerdict: approve-as-is\n"):
+        die("blocking severity must fail an approving security verdict")
+    if not engineering_review_passes("Severity: block\n\nVerdict: approve-as-is\n"):
+        die("engineering stays green when the verdict is recognized")
+    if security_review_passes(""):
+        die("empty security review must fail")
+    if engineering_review_passes("The review was cut off before any verdict"):
+        die("incomplete engineering text must fail")
+    if status_for_text(SECURITY_MODE, None) != "failure":
+        die("absent security text must fail the status")
+    if status_for_text(SECURITY_MODE, "Verdict: approve-as-is\n") != "success":
+        die("security allowlist missed approve-as-is")
+    if status_for_text(SECURITY_MODE, "Verdict: request-changes\n") != "failure":
+        die("security request-changes must fail the status")
+    if status_for_text(ENGINEERING_MODE, engineering_heading) != "success":
+        die("engineering request-changes still publishes a successful status")
+    record_text = "started\n"
+    if status_for_text(SECURITY_MODE, record_text) != "failure":
+        die("incomplete text inside a record must fail security")
+    if collection_block(MAX_CHANGED_FILES, 0, 0) is not None:
+        die("changed-file cap should allow the limit")
+    if collection_block(MAX_CHANGED_FILES + 1, 0, 0) != "file-count":
+        die("changed-file cap")
+    if collection_block(0, MAX_NEIGHBOR_FILES + 1, 0) != "neighbor-count":
+        die("neighbor-file cap")
+    if collection_block(0, 0, MAX_COLLECTION_BYTES + 1) != "bytes":
+        die("byte cap")
+    if collection_block(1, 1, MAX_COLLECTION_BYTES) is not None:
+        die("byte cap should allow the limit")
+    good = _live_pr()
+    common = {
+        "repository": ALLOWED_REPOSITORY,
+        "event_name": "pull_request",
+        "record_repository": ALLOWED_REPOSITORY,
+        "record_pr": 883,
+        "record_sha": "abc123",
+    }
+    if identity_problem(**common, live_pr=good) is not None:
+        die("matching head should pass identity")
+    if identity_problem(**{**common, "repository": "other/repo"}, live_pr=good) != "wrong-repository":
+        die("wrong repository")
+    if identity_problem(**{**common, "record_pr": 884}, live_pr=good) != "wrong-pr":
+        die("wrong pull request")
+    if identity_problem(**common, live_pr=_live_pr(sha="moved")) != "moved-head":
+        die("moved head")
+    if identity_problem(**common, live_pr=_live_pr(head_repo="someone/fork")) != "fork":
+        die("fork head")
+    if identity_problem(**common, live_pr=_live_pr(state="closed")) != "closed":
+        die("closed pull request")
+    chosen, problem = select_branch_pr([_live_pr(), {"state": "closed", "number": 1}])
+    if problem is not None or chosen is None or chosen["number"] != 883:
+        die("select should keep the open pull request")
+    _ambiguous, ambiguous = select_branch_pr([_live_pr(number=1), _live_pr(number=2)])
+    if ambiguous != "ambiguous":
+        die("two open pull requests are ambiguous")
+    _closed, closed = select_branch_pr([_live_pr(state="closed")])
+    if closed != "closed":
+        die("closed pull request select")
+
+
 def cmd_self_test() -> None:
     """Checks neighbor walking, prompt locks, and the security verdict parser on local files."""
+    _shadow_rule_self_test()
     load_prompt(ENGINEERING_MODE)
     security_prompt = Path(".github/grok-security-prompt.md")
     engineering_prompt = Path(".github/grok-review-prompt.md")
@@ -606,6 +892,9 @@ def cmd_self_test() -> None:
         die(f"self-test missing neighbors: {missing}; got {neighbors}")
     if "docs/unrelated.md" in neighbors:
         die("self-test leaked an unrelated file")
+    from grok_review_shadow import run_self_tests
+
+    run_self_tests()
     print("self-test OK:", ", ".join(sorted(needed)))
 
 

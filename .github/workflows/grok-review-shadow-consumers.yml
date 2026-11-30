@@ -1,0 +1,35 @@
+name: Grok review shadow consumers
+
+# Logs the draft decision and the notice the production listeners would send
+# for a shadow review run (#883). It fetches the handoff from that run, re-reads
+# the pull request, and leaves the pull request and OpenBot untouched.
+on:
+  workflow_run:
+    workflows:
+      - Grok review shadow
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  dry-run:
+    timeout-minutes: 10
+    if: github.repository == 'kazetsukaimiko/freedriver-web'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+
+      - name: Log the shadow decision
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHADOW_RUN_ID: ${{ github.event.workflow_run.id }}
+          HANDOFF_DIR: ${{ runner.temp }}/shadow-handoff
+        run: python3 .github/scripts/grok_review_shadow.py consumers

@@ -1,0 +1,134 @@
+name: Grok review shadow
+
+# Shadow of the Grok review path (#883). CI's requested run is the only trigger.
+# Collection reads the pull request. The evaluator holds the xAI key and checks
+# out main. The publisher writes the (next) commit statuses on the reviewed head.
+# Production readiness ignores this workflow.
+on:
+  workflow_run:
+    workflows:
+      - CI
+    types: [requested]
+
+permissions: {}
+
+concurrency:
+  group: grok-review-shadow-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: true
+
+jobs:
+  pending:
+    timeout-minutes: 10
+    if: github.repository == 'kazetsukaimiko/freedriver-web' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == 'kazetsukaimiko/freedriver-web'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+
+      - name: Mark both shadow contexts pending
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          UPSTREAM_EVENT: ${{ github.event.workflow_run.event }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: python3 .github/scripts/grok_review_shadow.py pending
+
+  collect:
+    timeout-minutes: 15
+    if: github.repository == 'kazetsukaimiko/freedriver-web' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == 'kazetsukaimiko/freedriver-web'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      eligible: ${{ steps.collect.outputs.eligible }}
+      pack_b64: ${{ steps.collect.outputs.pack_b64 }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+
+      - name: Collect the bounded pack
+        id: collect
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          UPSTREAM_EVENT: ${{ github.event.workflow_run.event }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          COLLECT_DIR: ${{ runner.temp }}/grok-collect
+        run: python3 .github/scripts/grok_review_shadow.py collect
+
+  evaluate:
+    needs: collect
+    timeout-minutes: 90
+    if: needs.collect.result == 'success' && needs.collect.outputs.eligible == 'true' && github.repository == 'kazetsukaimiko/freedriver-web' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == 'kazetsukaimiko/freedriver-web'
+    runs-on: ubuntu-latest
+    environment: grok-review
+    permissions:
+      contents: read
+    outputs:
+      verdict_b64: ${{ steps.evaluate.outputs.verdict_b64 }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+
+      - name: Evaluate both modes
+        id: evaluate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          UPSTREAM_EVENT: ${{ github.event.workflow_run.event }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          PACK_B64: ${{ needs.collect.outputs.pack_b64 }}
+          PACK_DIR: ${{ runner.temp }}/grok-pack
+          XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+          XAI_MODEL: ${{ vars.XAI_MODEL }}
+        run: python3 .github/scripts/grok_review_shadow.py evaluate
+
+  publish:
+    needs: [pending, collect, evaluate]
+    timeout-minutes: 10
+    if: always() && github.repository == 'kazetsukaimiko/freedriver-web' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == 'kazetsukaimiko/freedriver-web'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+
+      - name: Publish shadow statuses
+        id: publish
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          UPSTREAM_EVENT: ${{ github.event.workflow_run.event }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          VERDICT_B64: ${{ needs.evaluate.outputs.verdict_b64 }}
+          HANDOFF_DIR: ${{ runner.temp }}/shadow-handoff
+        run: python3 .github/scripts/grok_review_shadow.py publish
+
+      - name: Upload the run handoff
+        if: steps.publish.outputs.handoff == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: shadow-handoff
+          path: ${{ runner.temp }}/shadow-handoff/handoff.json
+          if-no-files-found: error
