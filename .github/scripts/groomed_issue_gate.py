@@ -1954,21 +1954,32 @@ def _decide_publish(
     view: PublishView,
     newest: tuple[int, int] | None,
 ) -> tuple[str, str | None]:
-    """Compare the stored record with a board-free reread. Success stays on the stored ``ok``."""
+    """Guard success with a board-free reread. A stored failure is republished as stored."""
     evaluated = snapshot_from_record(stored)
-    live_key = view.approval_key if stored.get("reason") == "ok" else evaluated.approval_key
+    if stored.get("result") == "success" and stored.get("reason") == "ok":
+        live = LiveSnapshot(
+            head_sha=view.head_sha,
+            newest_generation=newest,
+            closing_reference=view.closing_reference,
+            issue_state=view.issue_state,
+            criteria_digest=view.criteria_digest,
+            approval_key=view.approval_key,
+        )
+        decision, reason = publish_decision(artifact_id, evaluated, live)
+        if decision != WRITE_NOTHING and stored.get("grooming_revision") != view.marker_revision:
+            return WRITE_FAILURE, "inputs_changed"
+        return decision, reason
+    # Failure records store a null digest by ReasonRule. Comparing that with
+    # the live body would always report inputs_changed.
     live = LiveSnapshot(
         head_sha=view.head_sha,
         newest_generation=newest,
-        closing_reference=view.closing_reference,
-        issue_state=view.issue_state,
-        criteria_digest=view.criteria_digest,
-        approval_key=live_key,
+        closing_reference=evaluated.closing_reference,
+        issue_state=evaluated.issue_state,
+        criteria_digest=evaluated.criteria_digest,
+        approval_key=evaluated.approval_key,
     )
-    decision, reason = publish_decision(artifact_id, evaluated, live)
-    if decision != WRITE_NOTHING and stored.get("grooming_revision") != view.marker_revision:
-        return WRITE_FAILURE, "inputs_changed"
-    return decision, reason
+    return publish_decision(artifact_id, evaluated, live)
 
 
 def cmd_publish() -> None:
@@ -2274,6 +2285,48 @@ def _assert_command_exchange(failures: list[str]) -> None:
             scene["head"] = "c" * 40
 
         scenario("moved head", ("approver",), "ok", None, move_head)
+
+        closing = [
+            {
+                "number": 902,
+                "state": "OPEN",
+                "id": "I_node",
+                "repository": {"nameWithOwner": HOME_REPOSITORY},
+            }
+        ]
+        for reason, rule in contract.REASON_RULES.items():
+            if rule.result != "failure":
+                continue
+            fields = _eval_fields()
+            if rule.eligibility == "ineligible":
+                fields["eligibility"] = "Done"
+            record = build_evaluation(reason, **fields)
+            scene["head"] = sha
+            scene["body"] = body
+            scene["nodes"] = list(closing)
+            scene["phase"] = "publish"
+            posted = scene["statuses"]
+            if isinstance(posted, list):
+                posted.clear()
+            os.environ.pop("BOARD_READ_TOKEN", None)
+            os.environ["EVALUATION"] = json.dumps(record)
+            os.environ["ARTIFACT_ID"] = "15"
+            boards = scene["board_queries"]
+            try:
+                cmd_publish()
+            except (GateHttpError, GateInputError, contract.ContractError) as exc:
+                failures.append(f"{reason} republish {exc}")
+                continue
+            if scene["board_queries"] != boards:
+                failures.append(f"{reason} publish read the board")
+            statuses = scene["statuses"]
+            if (
+                not isinstance(statuses, list)
+                or len(statuses) != 1
+                or statuses[0].get("state") != "failure"
+                or statuses[0].get("description") != status_text(reason)
+            ):
+                failures.append(f"{reason} republish {statuses}")
     finally:
         _exchange = None
         APPROVER_ALLOWLIST = saved_allow
