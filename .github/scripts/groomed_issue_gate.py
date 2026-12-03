@@ -32,7 +32,7 @@ import tempfile
 import urllib.error
 import urllib.request
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
@@ -1243,10 +1243,15 @@ def _download_record(token: str, artifact_id: int, member: str) -> dict[str, obj
     url = meta.get("archive_download_url")
     if not isinstance(url, str) or not url:
         return None
-    try:
-        blob = shadow._download_zip(url, token)
-    except SystemExit:
-        return None
+    if _exchange is not None:
+        status, _headers, blob = _request("artifact", url, token)
+        if status >= 400:
+            return None
+    else:
+        try:
+            blob = shadow._download_zip(url, token)
+        except SystemExit:
+            return None
     try:
         return read_record_archive(blob, member)
     except (GateInputError, shadow.ShadowStop, contract.ContractError):
@@ -1414,6 +1419,27 @@ def _record_fields(
     }
 
 
+def _observed_facts(**overrides: object) -> LookupFacts:
+    """Facts for one lookup. Defaults fail; the self-test fixture stays on ``_passing_facts``."""
+    facts = LookupFacts(
+        pr_lookup_failed=True,
+        refs=(),
+        on_board=False,
+        board_lookup_failed=False,
+        token_present=False,
+        status=None,
+        brief_present=False,
+        stale=False,
+        marker_revision=None,
+        criteria_digest=None,
+        approval=None,
+        pr_opener=None,
+        approval_identity=None,
+        allowlist_empty=True,
+    )
+    return replace(facts, **overrides) if overrides else facts
+
+
 def _evaluate_pull(
     token: str,
     board_token: str,
@@ -1435,24 +1461,14 @@ def _evaluate_pull(
     author = pull.get("user") if isinstance(pull.get("user"), dict) else {}
     opener = author.get("login") if isinstance(author.get("login"), str) else None
     refs, node_ids = _issue_refs(nodes)
-    facts = _passing_facts(
+    facts = _observed_facts(
         pr_lookup_failed=False,
         refs=refs,
-        on_board=False,
-        board_lookup_failed=False,
         token_present=bool(board_token),
-        status=None,
-        brief_present=False,
-        stale=False,
-        marker_revision=None,
-        criteria_digest=None,
-        approval=None,
         pr_opener=opener,
-        approval_identity=None,
         allowlist_empty=not APPROVER_ALLOWLIST,
     )
     identity: dict[str, object] = {}
-    parsed: contract.ParsedBody | None = None
     if len(refs) == 1 and refs[0].readable and refs[0].number is not None and refs[0].repository:
         number = refs[0].number
         node_id = node_ids.get(number)
@@ -1466,43 +1482,39 @@ def _evaluate_pull(
             issue = _object("issue", f"{API}/repos/{refs[0].repository}/issues/{number}", token)
             if issue is None:
                 identity = {}
-                facts = _passing_facts(**{**facts.__dict__, "refs": (IssueRef(None, None, False, None),)})
+                facts = replace(facts, refs=(IssueRef(None, None, False, None),))
             else:
                 body = issue.get("body") if isinstance(issue.get("body"), str) else ""
                 parsed = contract.parse_body(body)
                 state = issue.get("state") if isinstance(issue.get("state"), str) else refs[0].state
-                facts = _passing_facts(
-                    **{
-                        **facts.__dict__,
-                        "refs": (IssueRef(refs[0].repository, number, True, state),),
-                        "brief_present": parsed.brief_present,
-                        "stale": parsed.stale,
-                        "marker_revision": contract.marker_revision(parsed),
-                        "criteria_digest": contract.criteria_digest(parsed.criteria),
-                    }
+                facts = replace(
+                    facts,
+                    refs=(IssueRef(refs[0].repository, number, True, state),),
+                    brief_present=parsed.brief_present,
+                    stale=parsed.stale,
+                    marker_revision=contract.marker_revision(parsed),
+                    criteria_digest=contract.criteria_digest(parsed.criteria),
                 )
                 if not board_token:
-                    facts = _passing_facts(**{**facts.__dict__, "token_present": False})
+                    facts = replace(facts, token_present=False)
                 else:
                     try:
                         status = _project_status(board_token, refs[0].repository, number)
                     except (GateHttpError, GateInputError):
-                        facts = _passing_facts(**{**facts.__dict__, "board_lookup_failed": True, "token_present": True})
+                        facts = replace(facts, board_lookup_failed=True, token_present=True)
                     else:
                         if status is None:
-                            facts = _passing_facts(**{**facts.__dict__, "on_board": False, "token_present": True})
+                            facts = replace(facts, on_board=False, token_present=True)
                         elif status == "":
-                            facts = _passing_facts(**{**facts.__dict__, "board_lookup_failed": True, "token_present": True})
+                            facts = replace(facts, board_lookup_failed=True, token_present=True)
                         else:
                             known = status in contract.PASSING_ELIGIBILITY or status in contract.INELIGIBLE_ELIGIBILITY
-                            facts = _passing_facts(
-                                **{
-                                    **facts.__dict__,
-                                    "on_board": True,
-                                    "token_present": True,
-                                    "status": status,
-                                    "board_lookup_failed": not known,
-                                }
+                            facts = replace(
+                                facts,
+                                on_board=True,
+                                token_present=True,
+                                status=status,
+                                board_lookup_failed=not known,
                             )
     reason_first = evaluate_reason(facts)
     if reason_first not in ("missing_approval", "ok", "approval_mismatch", "self_approval", "approval_lookup_failed") or "issue_number" not in identity:
@@ -1550,9 +1562,7 @@ def _evaluate_pull(
                     approval_state = "match"
                 else:
                     approval_state = "mismatch"
-    facts = _passing_facts(
-        **{**facts.__dict__, "approval": approval_state, "approval_identity": approval_identity}
-    )
+    facts = replace(facts, approval=approval_state, approval_identity=approval_identity)
     reason = evaluate_reason(facts)
     eligibility = facts.status if facts.status else None
     try:
@@ -1882,9 +1892,87 @@ def _status_write(token: str, head_sha: str, decision: str, reason: str | None) 
     )
 
 
+@dataclass(frozen=True)
+class PublishView:
+    """A board-free reread: the issue body and the newest trusted approval."""
+
+    head_sha: str
+    closing_reference: str | None
+    issue_state: str | None
+    criteria_digest: str | None
+    marker_revision: str | None
+    approval_key: tuple[object, ...] | None
+
+
+def _approval_key_from_record(record: Mapping[str, object]) -> tuple[object, ...] | None:
+    try:
+        contract.validate_approval(record)
+    except contract.ContractError:
+        return None
+    return (
+        record.get("repository"),
+        record.get("issue_node_id"),
+        record.get("criteria_digest"),
+        record.get("grooming_revision"),
+    )
+
+
+def _publish_view(token: str, pr_number: int, run_id: int, attempt: int) -> PublishView | None:
+    """Live closing reference, issue state, digest, marker and approval. No board token."""
+    pull = _object("pull", f"{API}/repos/{HOME_REPOSITORY}/pulls/{pr_number}", token)
+    if pull is None:
+        return None
+    nodes = _closing_nodes(token, pr_number)
+    refs, _node_ids = _issue_refs(nodes)
+    closing: str | None = None
+    state: str | None = None
+    digest: str | None = None
+    marker: str | None = None
+    approval_key: tuple[object, ...] | None = None
+    if len(refs) == 1 and refs[0].readable and refs[0].repository and refs[0].number is not None:
+        closing = f"{refs[0].repository}#{refs[0].number}"
+        state = refs[0].state
+        issue = _object("issue", f"{API}/repos/{refs[0].repository}/issues/{refs[0].number}", token)
+        if issue is not None:
+            body = issue.get("body") if isinstance(issue.get("body"), str) else ""
+            parsed = contract.parse_body(body)
+            if isinstance(issue.get("state"), str):
+                state = issue["state"].lower()
+            digest = contract.criteria_digest(parsed.criteria)
+            marker = contract.marker_revision(parsed)
+        chosen, complete = _newest(token, "approval", refs[0].number, run_id, attempt)
+        if complete and chosen is not None:
+            record = _download_record(token, chosen.artifact_id, contract.APPROVAL_MEMBER)
+            if record is not None:
+                approval_key = _approval_key_from_record(record)
+    return PublishView(_pull_page(pull), closing, state, digest, marker, approval_key)
+
+
+def _decide_publish(
+    artifact_id: str,
+    stored: Mapping[str, object],
+    view: PublishView,
+    newest: tuple[int, int] | None,
+) -> tuple[str, str | None]:
+    """Compare the stored record with a board-free reread. Success stays on the stored ``ok``."""
+    evaluated = snapshot_from_record(stored)
+    live_key = view.approval_key if stored.get("reason") == "ok" else evaluated.approval_key
+    live = LiveSnapshot(
+        head_sha=view.head_sha,
+        newest_generation=newest,
+        closing_reference=view.closing_reference,
+        issue_state=view.issue_state,
+        criteria_digest=view.criteria_digest,
+        approval_key=live_key,
+    )
+    decision, reason = publish_decision(artifact_id, evaluated, live)
+    if decision != WRITE_NOTHING and stored.get("grooming_revision") != view.marker_revision:
+        return WRITE_FAILURE, "inputs_changed"
+    return decision, reason
+
+
 def cmd_publish() -> None:
     token = _env("GITHUB_TOKEN")
-    board = os.environ.get("BOARD_READ_TOKEN", "").strip()
     if _env("REPO") != HOME_REPOSITORY:
         raise GateInputError("REPO")
     pr_number = _env_int("PR_NUMBER")
@@ -1909,35 +1997,292 @@ def cmd_publish() -> None:
     if stored.get("head_sha") != head_sha or stored.get("run_id") != run_id or stored.get("run_attempt") != attempt:
         stored = _fallback_record(base)
     try:
-        pull = _object("pull", f"{API}/repos/{HOME_REPOSITORY}/pulls/{pr_number}", token)
-    except GateHttpError:
-        _status_write(token, head_sha, WRITE_FAILURE, "pr_lookup_failed")
-        return
-    if pull is None or _pull_page(pull) != head_sha:
-        return
-    try:
-        fresh = _evaluate_pull(
-            token,
-            board,
-            pr_number=pr_number,
-            head_sha=head_sha,
-            run_id=run_id,
-            run_attempt=attempt,
-        )
+        view = _publish_view(token, pr_number, run_id, attempt)
         _chosen, complete = _newest(token, "evaluation", pr_number, run_id, attempt)
     except (GateHttpError, GateInputError, contract.ContractError):
         _status_write(token, head_sha, WRITE_FAILURE, "pr_lookup_failed")
+        return
+    if view is None or view.head_sha != head_sha:
         return
     newest = (_chosen.run_id, _chosen.attempt) if complete and _chosen is not None else None
     if not complete:
         newest = (run_id, attempt)
     try:
-        decision, reason = publish_decision(artifact_id, snapshot_from_record(stored), live_from_record(fresh, newest))
+        decision, reason = _decide_publish(artifact_id, stored, view, newest)
     except (GateInputError, contract.ContractError):
         decision, reason = WRITE_FAILURE, "pr_lookup_failed"
-    if decision == WRITE_SUCCESS and contract.changed_reason(stored, fresh) is not None:
-        decision, reason = WRITE_FAILURE, "inputs_changed"
     _status_write(token, head_sha, decision, reason)
+
+def _output_map(path: Path) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        found[key] = value
+    return found
+
+
+def _assert_command_exchange(failures: list[str]) -> None:
+    """Lookup holds the board token. Publish does not, and still writes the stored reason."""
+    global _exchange, APPROVER_ALLOWLIST
+    saved_allow = APPROVER_ALLOWLIST
+    saved_env = {
+        name: os.environ.get(name)
+        for name in (
+            "GITHUB_TOKEN",
+            "REPO",
+            "PR_NUMBER",
+            "HEAD_SHA",
+            "RUN_ID",
+            "RUN_ATTEMPT",
+            "BOARD_READ_TOKEN",
+            "GITHUB_OUTPUT",
+            "GITHUB_WORKSPACE",
+            "EVALUATION",
+            "ARTIFACT_ID",
+            "REASON",
+        )
+    }
+    workspace = Path(tempfile.mkdtemp(prefix="groomed-commands-"))
+    output = workspace / "output.txt"
+    freeform = "Ship the gate."
+    marker = contract.fingerprint(freeform)
+    body = (
+        f"{freeform}\n\n## HTE brief\n\n<!-- hte-brief v1 freeform:{marker} -->\n\n"
+        "**Goal:** g\n\n**Acceptance criteria:**\n\n- one criterion\n"
+    )
+    parsed = contract.parse_body(body)
+    digest = contract.criteria_digest(parsed.criteria)
+    if digest is None or contract.marker_revision(parsed) != marker:
+        failures.append("command fixture")
+        return
+    approval = build_approval(
+        repository=HOME_REPOSITORY,
+        issue_node_id="I_node",
+        issue_number=902,
+        criteria_digest=digest,
+        grooming_revision=marker,
+    )
+    archive = BytesIO()
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr(contract.APPROVAL_MEMBER, json.dumps(approval).encode())
+    zip_bytes = archive.getvalue()
+    sha = "a" * 40
+    main_sha = "b" * 40
+    artifact_name = contract.approval_artifact_name("kazetsukaimiko", "freedriver-web", 902, 1)
+    scene: dict[str, object] = {
+        "head": sha,
+        "body": body,
+        "nodes": [
+            {
+                "number": 902,
+                "state": "OPEN",
+                "id": "I_node",
+                "repository": {"nameWithOwner": HOME_REPOSITORY},
+            }
+        ],
+        "phase": "lookup",
+        "board_queries": 0,
+        "statuses": [],
+    }
+
+    def exchange(operation: str, url: str, token: str, payload: object, method: object) -> tuple[int, dict[str, str], bytes]:
+        del operation, token
+        if url.endswith("/zip/approval"):
+            return 200, {}, zip_bytes
+        if "/statuses/" in url and method == "POST" and isinstance(payload, dict):
+            posted = scene["statuses"]
+            if isinstance(posted, list):
+                posted.append(payload)
+            return 201, {}, b"{}"
+        if "/graphql" in url and isinstance(payload, dict):
+            query = payload.get("query")
+            query_text = query if isinstance(query, str) else ""
+            if "projectItems" in query_text:
+                count = scene["board_queries"]
+                scene["board_queries"] = count + 1 if isinstance(count, int) else 1
+                data = {
+                    "repository": {
+                        "issue": {
+                            "projectItems": {
+                                "pageInfo": {"hasNextPage": False},
+                                "nodes": [
+                                    {
+                                        "project": {"number": BOARD_PROJECT, "owner": {"login": BOARD_OWNER}},
+                                        "fieldValues": {"nodes": [{"name": "Todo", "field": {"name": "Status"}}]},
+                                    }
+                                ],
+                            }
+                        }
+                    }
+                }
+                return 200, {}, json.dumps({"data": data}).encode()
+            data = {
+                "repository": {
+                    "pullRequest": {
+                        "closingIssuesReferences": {
+                            "pageInfo": {"hasNextPage": False},
+                            "nodes": scene["nodes"],
+                        }
+                    }
+                }
+            }
+            return 200, {}, json.dumps({"data": data}).encode()
+        if "/pulls/" in url:
+            return 200, {}, json.dumps(
+                {"number": 12, "user": {"login": "author"}, "head": {"sha": scene["head"]}}
+            ).encode()
+        if "/issues/" in url:
+            return 200, {}, json.dumps(
+                {"number": 902, "state": "open", "node_id": "I_node", "body": scene["body"]}
+            ).encode()
+        if "/actions/artifacts?" in url:
+            return 200, {}, json.dumps(
+                {
+                    "artifacts": [
+                        {
+                            "id": 7,
+                            "name": artifact_name,
+                            "expired": False,
+                            "created_at": "2026-12-03T00:01:00Z",
+                            "workflow_run": {"id": 40},
+                        }
+                    ]
+                }
+            ).encode()
+        if url.endswith("/artifacts/7"):
+            return 200, {}, json.dumps({"archive_download_url": "https://example.test/zip/approval"}).encode()
+        if "/jobs" in url:
+            return 200, {}, json.dumps(
+                {
+                    "jobs": [
+                        {
+                            "name": APPROVAL_UPLOAD_JOB,
+                            "conclusion": "success",
+                            "started_at": "2026-12-03T00:00:00Z",
+                            "completed_at": "2026-12-03T00:02:00Z",
+                        }
+                    ]
+                }
+            ).encode()
+        if "/attempts/" in url:
+            return 200, {}, json.dumps(
+                {
+                    "head_branch": "main",
+                    "head_sha": main_sha,
+                    "path": ".github/workflows/grooming-approval.yml",
+                    "event": "workflow_dispatch",
+                    "conclusion": "success",
+                    "actor": {"login": "approver"},
+                    "triggering_actor": {"login": "approver"},
+                }
+            ).encode()
+        if "/compare/" in url:
+            return 200, {}, json.dumps({"status": "identical"}).encode()
+        return 500, {}, b"unexpected"
+
+    def scenario(label: str, allowlist: tuple[str, ...], lookup_reason: str, publish: tuple[str, str] | None, mutate) -> None:
+        global APPROVER_ALLOWLIST
+        APPROVER_ALLOWLIST = allowlist
+        scene["head"] = sha
+        scene["body"] = body
+        scene["nodes"] = [
+            {
+                "number": 902,
+                "state": "OPEN",
+                "id": "I_node",
+                "repository": {"nameWithOwner": HOME_REPOSITORY},
+            }
+        ]
+        scene["phase"] = "lookup"
+        posted = scene["statuses"]
+        if isinstance(posted, list):
+            posted.clear()
+        os.environ["BOARD_READ_TOKEN"] = "board-token"
+        os.environ.pop("EVALUATION", None)
+        os.environ.pop("ARTIFACT_ID", None)
+        output.write_text("", encoding="utf-8")
+        try:
+            cmd_lookup()
+        except (GateHttpError, GateInputError, contract.ContractError) as exc:
+            failures.append(f"{label} lookup {exc}")
+            return
+        recorded = _output_map(output)
+        if recorded.get("reason") != lookup_reason:
+            failures.append(f"{label} lookup {recorded.get('reason')}")
+            return
+        os.environ["EVALUATION"] = recorded.get("evaluation", "")
+        os.environ.pop("BOARD_READ_TOKEN", None)
+        output.write_text("", encoding="utf-8")
+        try:
+            cmd_upload()
+        except (GateHttpError, GateInputError, contract.ContractError) as exc:
+            failures.append(f"{label} upload {exc}")
+            return
+        uploaded = json.loads((workspace / contract.EVALUATION_MEMBER).read_text(encoding="utf-8"))
+        if uploaded.get("reason") != lookup_reason:
+            failures.append(f"{label} upload {uploaded.get('reason')}")
+            return
+        mutate()
+        os.environ["ARTIFACT_ID"] = "15"
+        scene["phase"] = "publish"
+        boards = scene["board_queries"]
+        try:
+            cmd_publish()
+        except (GateHttpError, GateInputError, contract.ContractError) as exc:
+            failures.append(f"{label} publish {exc}")
+            return
+        if scene["board_queries"] != boards:
+            failures.append(f"{label} publish read the board")
+        statuses = scene["statuses"]
+        if not isinstance(statuses, list):
+            failures.append(f"{label} statuses")
+            return
+        if publish is None:
+            if statuses:
+                failures.append(f"{label} wrote {statuses}")
+            return
+        state, reason = publish
+        if len(statuses) != 1 or statuses[0].get("state") != state or statuses[0].get("description") != status_text(reason):
+            failures.append(f"{label} status {statuses}")
+
+    try:
+        _exchange = exchange
+        os.environ["GITHUB_TOKEN"] = "token"
+        os.environ["REPO"] = HOME_REPOSITORY
+        os.environ["PR_NUMBER"] = "12"
+        os.environ["HEAD_SHA"] = sha
+        os.environ["RUN_ID"] = "10"
+        os.environ["RUN_ATTEMPT"] = "1"
+        os.environ["GITHUB_OUTPUT"] = str(output)
+        os.environ["GITHUB_WORKSPACE"] = str(workspace)
+        scenario("approved", ("approver",), "ok", ("success", "ok"), lambda: None)
+        scenario("empty allowlist", (), "missing_approval", ("failure", "missing_approval"), lambda: None)
+
+        def change_criteria() -> None:
+            scene["body"] = body.replace("one criterion", "two criteria")
+
+        scenario("criteria", ("approver",), "ok", ("failure", "inputs_changed"), change_criteria)
+
+        def drop_reference() -> None:
+            scene["nodes"] = []
+
+        scenario("reference", ("approver",), "ok", ("failure", "inputs_changed"), drop_reference)
+
+        def move_head() -> None:
+            scene["head"] = "c" * 40
+
+        scenario("moved head", ("approver",), "ok", None, move_head)
+    finally:
+        _exchange = None
+        APPROVER_ALLOWLIST = saved_allow
+        for name, value in saved_env.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
 
 def self_test() -> None:
     """Check the pure gate and the workflow files. Exit non-zero on a difference."""
@@ -2260,6 +2605,7 @@ def self_test() -> None:
     else:
         if loaded.get("reason") != "board_lookup_failed":
             failures.append("artifact archive")
+    _assert_command_exchange(failures)
     if failures:
         for item in failures:
             print(item, file=sys.stderr)
