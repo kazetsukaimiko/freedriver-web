@@ -1,0 +1,12 @@
+Line with trailing spaces   
+Second
+
+## HTE brief
+
+<!-- hte-brief v1 freeform:30a3bb1741182b9e -->
+
+**Goal:** pin the parser
+
+**Acceptance criteria:**
+- keep trailing spaces   
+- next

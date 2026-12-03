@@ -1,0 +1,18 @@
+{
+  "record": {
+    "version": "grooming-evaluation-v1",
+    "repository": "kazetsukaimiko/freedriver-web",
+    "pr_number": 12,
+    "head_sha": "0123456789abcdef0123456789abcdef01234567",
+    "issue_repository": "kazetsukaimiko/freedriver-web",
+    "issue_node_id": "I_kwDOExample",
+    "issue_number": 894,
+    "eligibility": "Running epics",
+    "criteria_digest": null,
+    "grooming_revision": null,
+    "result": "failure",
+    "reason": "ineligible_status",
+    "run_id": 10,
+    "run_attempt": 1
+  }
+}
