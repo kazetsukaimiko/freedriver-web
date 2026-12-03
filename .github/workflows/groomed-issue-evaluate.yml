@@ -116,9 +116,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-      issues: read
       pull-requests: read
-      statuses: write
     outputs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
@@ -136,6 +134,7 @@ jobs:
           PR_NUMBER: ${{ inputs.pr_number }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
+          HEAD_SHA: ${{ inputs.head_sha }}
           EVALUATION: ${{ needs.lookup.outputs.evaluation }}
           REASON: ${{ needs.lookup.outputs.reason }}
         run: python3 .github/scripts/groomed_issue_gate.py upload
