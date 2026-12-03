@@ -1,0 +1,12 @@
+{
+  "freeform": "Short marker",
+  "brief_present": true,
+  "marker": "abc",
+  "stale": true,
+  "criteria": [
+    "one"
+  ],
+  "fingerprint": "4db67b8057477dec",
+  "criteria_digest": "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed",
+  "marker_revision": null
+}

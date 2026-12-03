@@ -157,6 +157,8 @@ class ReasonRule:
 
 
 # "null digests" and "null eligibility/digests" in the brief cover both hash fields.
+# A present brief with no usable marker (none, or not 16 lowercase hex) is
+# stale_brief with a null grooming_revision. missing_brief stays the absent brief.
 REASON_RULES: dict[str, ReasonRule] = {
     "ok": ReasonRule("success", "present", "passing", "present", "present"),
     "no_reference": ReasonRule("failure", "absent", "null", "null", "null"),
@@ -170,7 +172,7 @@ REASON_RULES: dict[str, ReasonRule] = {
     "off_board": ReasonRule("failure", "present", "null", "null", "null"),
     "ineligible_status": ReasonRule("failure", "present", "ineligible", "null", "null"),
     "missing_brief": ReasonRule("failure", "present", "passing", "null", "null"),
-    "stale_brief": ReasonRule("failure", "present", "passing", "null", "present"),
+    "stale_brief": ReasonRule("failure", "present", "passing", "null", "optional"),
     "empty_criteria": ReasonRule("failure", "present", "passing", "null", "present"),
     "missing_approval": ReasonRule("failure", "present", "known", "present", "present"),
     "approval_mismatch": ReasonRule("failure", "present", "known", "present", "present"),
@@ -251,8 +253,11 @@ def criteria_digest(items: Sequence[str]) -> str | None:
 
 
 def marker_revision(parsed: ParsedBody) -> str | None:
-    """The marker fingerprint, or None when the brief has no marker to attest."""
-    return parsed.marker
+    """16 lowercase hex from the marker, or None when it cannot attest a revision."""
+    marker = parsed.marker
+    if isinstance(marker, str) and len(marker) == 16 and _HEX.fullmatch(marker):
+        return marker
+    return None
 
 
 def approval_still_current(stored_revision: str | None, parsed: ParsedBody) -> bool:
@@ -294,36 +299,50 @@ def generation_after(left: tuple[int, int], right: tuple[int, int]) -> bool:
     return left_key > right_key
 
 
+_INPUT_FIELDS = (
+    "head_sha",
+    "issue_node_id",
+    "eligibility",
+    "criteria_digest",
+    "grooming_revision",
+)
+
+
 def input_key(
-    head_sha: str | None,
-    issue_node_id: str | None,
-    eligibility: str | None,
-    criteria_digest_value: str | None,
-    grooming_revision: str | None,
+    record: Mapping[str, object],
 ) -> tuple[str | None, str | None, str | None, str | None, str | None]:
-    """The five fields that make two evaluation inputs the same."""
-    return (head_sha, issue_node_id, eligibility, criteria_digest_value, grooming_revision)
+    """The five evaluation fields that make two inputs the same."""
+    if not isinstance(record, Mapping):
+        raise ContractError("input_key record is not an object")
+    values: list[str | None] = []
+    for name in _INPUT_FIELDS:
+        value = record.get(name)
+        if value is not None and not isinstance(value, str):
+            raise ContractError(f"input_key {name} {value!r} is not a string")
+        values.append(value)
+    return (values[0], values[1], values[2], values[3], values[4])
 
 
 def changed_reason(
-    previous_result: str,
-    previous_reason: str,
-    previous_key: tuple[str | None, str | None, str | None, str | None, str | None],
-    current_result: str,
-    current_reason: str,
-    current_key: tuple[str | None, str | None, str | None, str | None, str | None],
+    previous: Mapping[str, object],
+    current: Mapping[str, object],
 ) -> str | None:
     """The current reason when result, reason, or input key differs.
 
     None when all three match. Identical inputs that still fail with a new
     reason return that reason for the consumer to publish.
     """
+    if not isinstance(previous, Mapping) or not isinstance(current, Mapping):
+        raise ContractError("changed_reason records are not objects")
+    current_reason = current.get("reason")
     if (
-        previous_result == current_result
-        and previous_reason == current_reason
-        and previous_key == current_key
+        previous.get("result") == current.get("result")
+        and previous.get("reason") == current_reason
+        and input_key(previous) == input_key(current)
     ):
         return None
+    if not isinstance(current_reason, str):
+        raise ContractError("current reason is missing")
     return current_reason
 
 
@@ -493,6 +512,32 @@ def _load_json(path: Path) -> object:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _input_record(
+    head_sha: str | None,
+    issue_node_id: str | None,
+    eligibility: str | None,
+    criteria_digest_value: str | None,
+    grooming_revision: str | None,
+) -> dict[str, object]:
+    """One evaluation record carrying the five input-key fields."""
+    return {
+        "version": EVALUATION_VERSION,
+        "repository": "kazetsukaimiko/freedriver-web",
+        "pr_number": 12,
+        "head_sha": head_sha,
+        "issue_repository": None,
+        "issue_node_id": issue_node_id,
+        "issue_number": None,
+        "eligibility": eligibility,
+        "criteria_digest": criteria_digest_value,
+        "grooming_revision": grooming_revision,
+        "result": "failure",
+        "reason": "no_reference",
+        "run_id": 10,
+        "run_attempt": 1,
+    }
+
+
 def _check_parser_fixture(path: Path, failures: list[str]) -> None:
     body = path.read_bytes().decode("utf-8")
     expected_path = path.with_suffix(".expected.json")
@@ -582,9 +627,10 @@ def self_test() -> None:
         failures.append("publication group")
     if CANCEL_IN_PROGRESS or QUEUE != "max" or QUEUE_PENDING_LIMIT != 100:
         failures.append("queue settings")
-    left = input_key("a", "b", "Todo", "c", "d")
-    right = input_key("a", "b", "Todo", "c", "e")
-    if left == right or input_key("a", None, None, None, None) != ("a", None, None, None, None):
+    left = input_key(_input_record("a", "b", "Todo", "c", "d"))
+    right = input_key(_input_record("a", "b", "Todo", "c", "e"))
+    bare = input_key(_input_record("a", None, None, None, None))
+    if left == right or bare != ("a", None, None, None, None):
         failures.append("input key")
     for path in sorted((FIXTURE_DIR / "changes").glob("*.json")):
         payload = _load_json(path)
@@ -593,14 +639,10 @@ def self_test() -> None:
             continue
         previous = payload["previous"]
         current = payload["current"]
-        got = changed_reason(
-            previous["result"],
-            previous["reason"],
-            tuple(previous["key"]),
-            current["result"],
-            current["reason"],
-            tuple(current["key"]),
-        )
+        if "key" in previous or "key" in current:
+            failures.append(f"{path.name}: loose key")
+            continue
+        got = changed_reason(previous, current)
         if got != payload["published_reason"]:
             failures.append(f"{path.name}: published_reason")
     readme = Path(__file__).resolve().parents[2] / "README.md"
@@ -640,10 +682,13 @@ def self_test() -> None:
     issue = parse_body((FIXTURE_DIR / "bodies" / "issue-894.body").read_bytes().decode("utf-8"))
     stale = parse_body((FIXTURE_DIR / "bodies" / "stale.body").read_bytes().decode("utf-8"))
     unmarked = parse_body((FIXTURE_DIR / "bodies" / "no-marker.body").read_bytes().decode("utf-8"))
+    short = parse_body((FIXTURE_DIR / "bodies" / "short-marker.body").read_bytes().decode("utf-8"))
     if not approval_still_current(issue.marker, issue):
         failures.append("fresh marker should attest")
     if approval_still_current(stale.marker, stale) or marker_revision(unmarked) is not None:
         failures.append("stale or missing marker attested")
+    if short.marker != "abc" or marker_revision(short) is not None:
+        failures.append("short marker attested")
     if approval_still_current(ISSUE_894_MARKER, stale):
         failures.append("another issue's marker attested a stale body")
     try:

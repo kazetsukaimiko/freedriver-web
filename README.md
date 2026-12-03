@@ -80,7 +80,7 @@ The parser follows HTE plugin commit `1cba7a300802cd2ef373303e24001ec184f47bc8` 
 
 `criteria-digest v1` is the SHA-256 hex of the parsed acceptance-criteria items joined by one newline. An empty criteria list has no digest.
 
-`grooming_revision` is the 16-hex fingerprint in the signed brief marker, the revision the reviewer saw. A fresh approval is required when the current issue differs. A missing marker cannot attest to a reviewed revision. An approval attests the criteria and the freeform text. Goal, scope, out of scope, design notes and open questions sit outside that attestation.
+`grooming_revision` is the 16-hex fingerprint in the signed brief marker, the revision the reviewer saw. A fresh approval is required when the current issue differs. A missing marker cannot attest to a reviewed revision. `marker_revision` returns that marker only when it is 16 lowercase hex, and returns nothing otherwise. A present brief with no usable marker is `stale_brief` with a null `grooming_revision`. `missing_brief` stays the case where the brief section is absent. An approval attests the criteria and the freeform text. Goal, scope, out of scope, design notes and open questions sit outside that attestation.
 
 Approval version `grooming-approval-v1`, zip member `approval.json`, artifact name `grooming-approval-v1-{owner}-{repo}-{issue_number}-a{attempt}`. Each retry keeps its own name. Fields, all present: `version`, `repository`, `issue_node_id`, `issue_number`, `criteria_digest`, `grooming_revision`.
 
@@ -95,7 +95,7 @@ Evaluation version `grooming-evaluation-v1`, zip member `evaluation.json`, artif
 
 Trusted ref: `refs/heads/main`. The review `workflow_run` source is `.github/workflows/ci.yml` with action `requested`.
 
-Generations order by run id, then attempt, as integers, so 10 ranks after 9. The input key is head SHA, governing issue node id, eligibility, criteria digest and grooming revision. Two keys are equal when all five fields are equal. Change detection compares the result, the reason and the input key. When identical inputs still fail and the diagnosis changes, the consumer publishes the new reason.
+Generations order by run id, then attempt, as integers, so 10 ranks after 9. The input key is head SHA, governing issue node id, eligibility, criteria digest and grooming revision, read from one evaluation record. Two keys are equal when all five fields are equal. Change detection compares the result, the reason and the input key of two evaluation records. When identical inputs still fail and the diagnosis changes, the consumer publishes the new reason.
 
 Publication group `groomed-issue-pr-{pr_number}` applies to the two evaluation workflows. Every writer in the group sets `cancel-in-progress: false` and `queue: max`. The approval workflow stays outside the group. [GitHub concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency) gives `queue: max` a pending limit of 100; further runs are cancelled, and FIFO order is not guaranteed.
 
@@ -117,7 +117,7 @@ Field forms apply to non-null values. Repository strings match `owner/name`. A h
 | off_board | failure | present | null | null | null |
 | ineligible_status | failure | present | Other, Grooming, Waiting, Running epics or Done | null | null |
 | missing_brief | failure | present | Todo, In progress or In review | null | null |
-| stale_brief | failure | present | Todo, In progress or In review | null | present |
+| stale_brief | failure | present | Todo, In progress or In review | null | null or 16 hex |
 | empty_criteria | failure | present | Todo, In progress or In review | null | present |
 | missing_approval | failure | present | a listed Status | present | present |
 | approval_mismatch | failure | present | a listed Status | present | present |
