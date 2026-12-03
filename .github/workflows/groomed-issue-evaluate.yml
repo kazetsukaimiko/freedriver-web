@@ -86,7 +86,8 @@ jobs:
       issues: read
       pull-requests: read
     outputs:
-      upload: ${{ steps.lookup.outputs.upload }}
+      evaluation: ${{ steps.lookup.outputs.evaluation }}
+      reason: ${{ steps.lookup.outputs.reason }}
     steps:
       - name: Checkout main
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -105,12 +106,11 @@ jobs:
           CALLER_EVENT: ${{ github.event_name }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
-          LOOKUP_DIR: ${{ runner.temp }}/groomed-issue
         run: python3 .github/scripts/groomed_issue_gate.py lookup
 
   upload:
     needs: [fence, lookup]
-    if: needs.lookup.result == 'success' && needs.lookup.outputs.upload == 'true'
+    if: always() && needs.fence.outputs.proceed == 'true'
     timeout-minutes: 5
     runs-on: ubuntu-latest
     permissions:
@@ -119,6 +119,8 @@ jobs:
       issues: read
       pull-requests: read
       statuses: write
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - name: Checkout main
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -134,20 +136,22 @@ jobs:
           PR_NUMBER: ${{ inputs.pr_number }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
-          LOOKUP_DIR: ${{ runner.temp }}/groomed-issue
+          EVALUATION: ${{ needs.lookup.outputs.evaluation }}
+          REASON: ${{ needs.lookup.outputs.reason }}
         run: python3 .github/scripts/groomed_issue_gate.py upload
 
       - name: Upload the evaluation artifact
+        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ${{ steps.stage.outputs.artifact_name }}
-          path: ${{ runner.temp }}/groomed-issue/evaluation.json
+          path: evaluation.json
           retention-days: 90
           if-no-files-found: error
 
   publish:
     needs: [fence, pending, lookup, upload]
-    if: always() && needs.fence.outputs.proceed == 'true' && (needs.lookup.result == 'success' || needs.lookup.result == 'failure')
+    if: always() && needs.fence.outputs.proceed == 'true'
     timeout-minutes: 5
     runs-on: ubuntu-latest
     permissions:
@@ -171,5 +175,7 @@ jobs:
           HEAD_SHA: ${{ inputs.head_sha }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
-          LOOKUP_DIR: ${{ runner.temp }}/groomed-issue
+          EVALUATION: ${{ needs.lookup.outputs.evaluation }}
+          REASON: ${{ needs.lookup.outputs.reason }}
+          ARTIFACT_ID: ${{ needs.upload.outputs.artifact_id }}
         run: python3 .github/scripts/groomed_issue_gate.py publish

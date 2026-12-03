@@ -391,18 +391,21 @@ def _producer_ok(row: Provenance, kind: str) -> bool:
 
 
 def provenance_trusted(row: Provenance, *, kind: str, allowlist: Sequence[str]) -> bool:
-    """True when GitHub's API attributes this artifact to one successful main attempt."""
+    """True when the upload job succeeded on main. Approvals also need a successful run and an allowlisted actor."""
     if row.ambiguous or row.expired:
         return False
     if row.repository != HOME_REPOSITORY:
         return False
     if row.ref != contract.TRUSTED_REF or not row.on_main_history:
         return False
-    if row.conclusion != "success":
-        return False
     if not _producer_ok(row, kind):
         return False
-    if row.original_actor not in allowlist or row.triggering_actor not in allowlist:
+    if kind == "approval":
+        if row.conclusion != "success":
+            return False
+        if row.original_actor not in allowlist or row.triggering_actor not in allowlist:
+            return False
+    elif kind != "evaluation":
         return False
     if row.artifact_run_id != row.run_id:
         return False
@@ -628,6 +631,20 @@ def _assert_workflows(failures: list[str]) -> None:
     _require(f"retention-days: {ARTIFACT_RETENTION_DAYS}" in _job(evaluate, "upload"), "upload retention", failures)
     _require("steps.stage.outputs.artifact_name" in _job(evaluate, "upload"), "evaluation artifact name", failures)
     _require(f"actions/upload-artifact@{UPLOAD_SHA}" in evaluate, "evaluation upload pin", failures)
+    upload = _job(evaluate, "upload")
+    publish = _job(evaluate, "publish")
+    _require("LOOKUP_DIR" not in evaluate, "lookup dir between jobs", failures)
+    _require("evaluation: ${{ steps.lookup.outputs.evaluation }}" in lookup, "lookup evaluation output", failures)
+    _require("reason: ${{ steps.lookup.outputs.reason }}" in lookup, "lookup reason output", failures)
+    _require("EVALUATION: ${{ needs.lookup.outputs.evaluation }}" in upload, "upload evaluation env", failures)
+    _require("REASON: ${{ needs.lookup.outputs.reason }}" in upload, "upload reason env", failures)
+    _require("artifact_id: ${{ steps.upload.outputs.artifact-id }}" in upload, "upload artifact id", failures)
+    _require("always() && needs.fence.outputs.proceed == 'true'" in upload, "upload follows fence", failures)
+    _require("needs.lookup.outputs.upload" not in evaluate, "upload flag", failures)
+    _require("EVALUATION: ${{ needs.lookup.outputs.evaluation }}" in publish, "publish evaluation env", failures)
+    _require("REASON: ${{ needs.lookup.outputs.reason }}" in publish, "publish reason env", failures)
+    _require("ARTIFACT_ID: ${{ needs.upload.outputs.artifact_id }}" in publish, "publish artifact id env", failures)
+    _require("always() && needs.fence.outputs.proceed == 'true'" in publish, "publish follows fence", failures)
     for job_name in ("fence", "pending", "lookup", "upload", "publish"):
         _require(job_name in evaluate, job_name, failures)
 
@@ -871,6 +888,8 @@ def self_test() -> None:
     evaluation = _provenance(
         workflow_path=".github/workflows/groomed-issue.yml",
         event="workflow_run",
+        original_actor="kazetsukaiyuni",
+        triggering_actor="kazetsukaiyuni",
         upload_job_name=EVALUATION_UPLOAD_JOB,
         artifact_name=contract.evaluation_artifact_name(12, 2),
         subject_number=12,
@@ -879,11 +898,47 @@ def self_test() -> None:
     )
     if not provenance_trusted(evaluation, kind="evaluation", allowlist=allow):
         failures.append("trusted evaluation")
+    failed_lookup = _provenance(
+        workflow_path=".github/workflows/groomed-issue.yml",
+        event="workflow_run",
+        conclusion="failure",
+        original_actor="kazetsukaiyuni",
+        triggering_actor="kazetsukaiyuni",
+        upload_job_name=EVALUATION_UPLOAD_JOB,
+        upload_job_conclusion="success",
+        artifact_name=contract.evaluation_artifact_name(12, 2),
+        subject_number=12,
+        run_id=60,
+        artifact_run_id=60,
+        attempt=2,
+    )
+    if not provenance_trusted(failed_lookup, kind="evaluation", allowlist=allow):
+        failures.append("failed lookup evaluation untrusted")
+    if provenance_trusted(
+        _provenance(
+            workflow_path=".github/workflows/groomed-issue.yml",
+            event="workflow_run",
+            original_actor="kazetsukaiyuni",
+            triggering_actor="kazetsukaiyuni",
+            upload_job_name=EVALUATION_UPLOAD_JOB,
+            upload_job_conclusion="failure",
+            artifact_name=contract.evaluation_artifact_name(12, 1),
+            subject_number=12,
+            run_id=61,
+            artifact_run_id=61,
+            attempt=1,
+        ),
+        kind="evaluation",
+        allowlist=allow,
+    ):
+        failures.append("failed upload evaluation trusted")
     off_ref = _provenance(
         workflow_path=".github/workflows/groomed-issue-scan.yml",
         event="schedule",
         ref="refs/heads/topic",
         on_main_history=False,
+        original_actor="kazetsukaiyuni",
+        triggering_actor="kazetsukaiyuni",
         upload_job_name=EVALUATION_UPLOAD_JOB,
         artifact_name=contract.evaluation_artifact_name(12, 2),
         subject_number=12,
@@ -916,6 +971,20 @@ def self_test() -> None:
     failed = publication_write(_snapshot(result="failure", reason="no_reference"), _live())
     if failed != (WRITE_FAILURE, "no_reference"):
         failures.append("publish failure")
+    lookup_failure = publication_write(
+        _snapshot(result="failure", reason="board_lookup_failed", generation=(60, 2), board_read=False),
+        _live(newest_generation=(50, 2)),
+    )
+    if lookup_failure != (WRITE_FAILURE, "board_lookup_failed"):
+        failures.append("failed lookup publish")
+    if pending_write(
+        caller_event="workflow_run",
+        live_head="a",
+        triggering_head="a",
+        evaluated_generation=(50, 2),
+        newest_generation=(60, 2),
+    ) != WRITE_NOTHING:
+        failures.append("older rerun after failed lookup")
     unread = publication_write(_snapshot(board_read=False), _live())
     if unread != (WRITE_FAILURE, "board_lookup_failed"):
         failures.append("success without board read")
