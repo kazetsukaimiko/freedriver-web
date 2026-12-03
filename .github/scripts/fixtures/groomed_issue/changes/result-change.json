@@ -1,0 +1,13 @@
+{
+  "previous": {
+    "result": "failure",
+    "reason": "no_reference",
+    "key": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", null, null, null, null]
+  },
+  "current": {
+    "result": "success",
+    "reason": "ok",
+    "key": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", null, null, null, null]
+  },
+  "published_reason": "ok"
+}

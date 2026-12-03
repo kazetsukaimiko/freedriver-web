@@ -1,0 +1,13 @@
+{
+  "previous": {
+    "result": "failure",
+    "reason": "stale_brief",
+    "key": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "I_kwDOExample", "Todo", null, "0000000000000000"]
+  },
+  "current": {
+    "result": "failure",
+    "reason": "stale_brief",
+    "key": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "I_kwDOExample", "Todo", null, "c27436577e0b9570"]
+  },
+  "published_reason": "stale_brief"
+}

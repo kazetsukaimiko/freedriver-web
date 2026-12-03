@@ -95,7 +95,7 @@ Evaluation version `grooming-evaluation-v1`, zip member `evaluation.json`, artif
 
 Trusted ref: `refs/heads/main`. The review `workflow_run` source is `.github/workflows/ci.yml` with action `requested`.
 
-Generations order by run id, then attempt, as integers, so 10 ranks after 9. The input key is head SHA, governing issue node id, eligibility, criteria digest and grooming revision. Two keys are equal when all five fields are equal. Decision 3 is open. The consumer rule for a changed evaluation is unset.
+Generations order by run id, then attempt, as integers, so 10 ranks after 9. The input key is head SHA, governing issue node id, eligibility, criteria digest and grooming revision. Two keys are equal when all five fields are equal. Change detection compares the result, the reason and the input key. When identical inputs still fail and the diagnosis changes, the consumer publishes the new reason.
 
 Publication group `groomed-issue-pr-{pr_number}` applies to the two evaluation workflows. Every writer in the group sets `cancel-in-progress: false` and `queue: max`. The approval workflow stays outside the group. [GitHub concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency) gives `queue: max` a pending limit of 100; further runs are cancelled, and FIFO order is not guaranteed.
 
@@ -125,7 +125,7 @@ Field forms apply to non-null values. Repository strings match `owner/name`. A h
 | approval_lookup_failed | failure | present | a listed Status | present | present |
 | inputs_changed | failure | all present or all null | null or a listed Status | null or 64 hex | null or 16 hex |
 
-Pull request identity (`repository`, `pr_number`, `head_sha`) and generation (`run_id`, `run_attempt`) are present on every evaluation record. `inputs_changed` records the newly observed snapshot. Decision 3 is open, so this table fixes the record shape and leaves the consumer's change check unset.
+Pull request identity (`repository`, `pr_number`, `head_sha`) and generation (`run_id`, `run_attempt`) are present on every evaluation record. `inputs_changed` records the newly observed snapshot. `changed_reason` returns the current reason when the result, the reason, or the input key differs, and returns nothing when all three match. Identical inputs that still fail with a new reason publish that reason.
 
 ## Changelog
 

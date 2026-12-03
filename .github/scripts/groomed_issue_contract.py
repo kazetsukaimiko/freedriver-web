@@ -11,8 +11,10 @@ marker is present and equals both the stored revision and the fingerprint of
 the current freeform text. A missing marker attests nothing. A difference
 means a fresh approval is required.
 
-Decision 3 is open. input_key is the published comparison. The consumer rule
-for a changed evaluation is unset.
+Change detection compares the result, the reason and the input key.
+changed_reason returns the current reason when any of the three differs, and
+None when all three match. Identical inputs that still fail with a new reason
+return that reason so the consumer publishes it.
 
 Usage:
   python3 .github/scripts/groomed_issue_contract.py --self-test
@@ -303,6 +305,28 @@ def input_key(
     return (head_sha, issue_node_id, eligibility, criteria_digest_value, grooming_revision)
 
 
+def changed_reason(
+    previous_result: str,
+    previous_reason: str,
+    previous_key: tuple[str | None, str | None, str | None, str | None, str | None],
+    current_result: str,
+    current_reason: str,
+    current_key: tuple[str | None, str | None, str | None, str | None, str | None],
+) -> str | None:
+    """The current reason when result, reason, or input key differs.
+
+    None when all three match. Identical inputs that still fail with a new
+    reason return that reason for the consumer to publish.
+    """
+    if (
+        previous_result == current_result
+        and previous_reason == current_reason
+        and previous_key == current_key
+    ):
+        return None
+    return current_reason
+
+
 def validate_approval(record: Mapping[str, object]) -> None:
     """Raise ContractError unless record is one complete grooming-approval-v1 object."""
     errors = _object_keys(record, APPROVAL_FIELDS)
@@ -562,6 +586,23 @@ def self_test() -> None:
     right = input_key("a", "b", "Todo", "c", "e")
     if left == right or input_key("a", None, None, None, None) != ("a", None, None, None, None):
         failures.append("input key")
+    for path in sorted((FIXTURE_DIR / "changes").glob("*.json")):
+        payload = _load_json(path)
+        if not isinstance(payload, dict):
+            failures.append(f"{path.name}: wrapper")
+            continue
+        previous = payload["previous"]
+        current = payload["current"]
+        got = changed_reason(
+            previous["result"],
+            previous["reason"],
+            tuple(previous["key"]),
+            current["result"],
+            current["reason"],
+            tuple(current["key"]),
+        )
+        if got != payload["published_reason"]:
+            failures.append(f"{path.name}: published_reason")
     readme = Path(__file__).resolve().parents[2] / "README.md"
     readme_text = readme.read_text(encoding="utf-8")
     required_readme = [
@@ -580,7 +621,7 @@ def self_test() -> None:
         STATUS_GROOMED_ISSUE,
         STATUS_ACCEPTANCE_REVIEW,
         "05:Issue",
-        "Decision 3 is open",
+        "publishes the new reason",
         *REASON_RULES,
         *PASSING_ELIGIBILITY,
     ]
