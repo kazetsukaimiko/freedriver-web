@@ -1,0 +1,975 @@
+#!/usr/bin/env python3
+"""Groomed-issue gate interface: decisions, records, and the workflow job graph.
+
+The contract module owns names, digests and record validation. This module owns
+the observation-mode gate that publishes ``Groomed Issue``. Runtime GitHub calls
+are reserved command names; this commit checks the pure decisions and the
+workflow files those commands will run under.
+
+Approver allowlist: accounts named on #896. The tuple is empty until that list
+exists. An empty list refuses every approval. Evaluation then publishes
+``missing_approval`` once the structural checks have passed.
+
+Trusted artifact: this repository, a #901 producer, ``refs/heads/main`` with the
+head commit on main's history, a successful attempt, the attempt-specific
+artifact name, ``workflow_run.id`` equal to the run, one successful upload job
+of the expected name, and ``created_at`` inside that job. Ambiguous and expired
+artifacts are rejected. The current attempt is left out of historical comparison.
+
+HTTP failures keep the operation and the status code. Response bodies stay out
+of the exception text.
+
+Usage:
+  python3 .github/scripts/groomed_issue_gate.py --self-test
+"""
+from __future__ import annotations
+
+import re
+import sys
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Mapping, Sequence
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import groomed_issue_contract as contract  # noqa: E402
+
+HOME_REPOSITORY = "kazetsukaimiko/freedriver-web"
+CHECKOUT_SHA = "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09"
+UPLOAD_SHA = "ea165f8d65b6e75b540449e92b4886f43607fa02"
+JOB_TIMEOUT_MINUTES = 5
+ARTIFACT_RETENTION_DAYS = 90
+APPROVAL_UPLOAD_JOB = "approve"
+EVALUATION_UPLOAD_JOB = "upload"
+
+# Accounts kaze named on #896. Empty until that list exists.
+APPROVER_ALLOWLIST: tuple[str, ...] = ()
+
+RUNTIME_COMMANDS = (
+    "resolve",
+    "record-approval",
+    "fence",
+    "pending",
+    "lookup",
+    "upload",
+    "publish",
+)
+
+WRITE_NOTHING = "nothing"
+WRITE_PENDING = "pending"
+WRITE_FAILURE = "failure"
+WRITE_SUCCESS = "success"
+
+WORKFLOWS = (
+    "grooming-approval.yml",
+    "groomed-issue.yml",
+    "groomed-issue-evaluate.yml",
+)
+
+_ISSUE_NUMBER = re.compile(r"^[1-9][0-9]*$")
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+_HEX16 = re.compile(r"^[0-9a-f]{16}$")
+_JOB_HEAD = re.compile(r"^  [A-Za-z0-9_-]+:\s*$")
+
+STATUS_DESCRIPTIONS = {
+    "ok": "The closing issue is groomed and the approval record matches.",
+    "no_reference": "Add exactly one closing reference to an open Project 8 issue.",
+    "multiple_references": "Leave exactly one closing issue reference on this pull request.",
+    "pr_lookup_failed": "Pull request lookup failed. Re-run the gate after GitHub answers.",
+    "unreadable_issue": "The closing issue is unreadable. Use an open issue in this repository.",
+    "cross_repository": "The closing issue is in another repository. Close an issue here.",
+    "closed_issue": "The closing issue is closed. Close an open issue in this repository.",
+    "board_lookup_failed": "Project 8 lookup failed. Re-run the gate after the board answers.",
+    "missing_token": "The board token is missing. Sysadmin restores BOARD_READ_TOKEN.",
+    "off_board": "Add the closing issue to HTE Project 8.",
+    "ineligible_status": "Move the issue to Todo, In progress, or In review.",
+    "missing_brief": "Add an HTE brief with acceptance criteria to the closing issue.",
+    "stale_brief": "The brief marker is stale. Record a fresh grooming approval.",
+    "empty_criteria": "Add at least one acceptance criterion, then record approval again.",
+    "missing_approval": "Record grooming approval for the current brief on this issue.",
+    "approval_mismatch": "The approval record differs from the issue. Record grooming again.",
+    "self_approval": "The pull request author recorded the approval. Another approver records it.",
+    "approval_lookup_failed": "Approval lookup failed. Re-run the gate after Actions answers.",
+    "inputs_changed": "The pull request changed after evaluation. The gate publishes this failure.",
+}
+
+
+class GateInputError(ValueError):
+    """A dispatch value or record field is the wrong shape. The message is the field name."""
+
+
+class GateHttpError(Exception):
+    """A gate lookup failed. The message is the operation and the status code."""
+
+    def __init__(self, operation: str, status: int):
+        self.operation = operation
+        self.status = status
+        super().__init__(f"{operation} HTTP {status}")
+
+
+def http_failure(operation: str, status: int, body: str) -> GateHttpError:
+    """Build a body-free error. ``body`` is accepted so callers can drop it here."""
+    del body
+    if not operation or type(status) is not int:
+        raise GateInputError("http")
+    return GateHttpError(operation, status)
+
+
+@dataclass(frozen=True)
+class DispatchClaim:
+    """The three values an approver supplies, after shape checks."""
+
+    issue_number: int
+    criteria_digest: str
+    freeform_fingerprint: str
+
+
+@dataclass(frozen=True)
+class ApprovalIdentity:
+    """Actors GitHub records for the approval attempt."""
+
+    original_actor: str
+    triggering_actor: str
+
+
+@dataclass(frozen=True)
+class IssueRef:
+    """One closing reference. ``repository`` is None when GitHub named none."""
+
+    repository: str | None
+    number: int | None
+    readable: bool
+    state: str | None
+
+
+@dataclass(frozen=True)
+class LookupFacts:
+    """What one lookup observed. Evaluation order is fixed in ``evaluate_reason``."""
+
+    pr_lookup_failed: bool
+    refs: tuple[IssueRef, ...]
+    on_board: bool
+    board_lookup_failed: bool
+    token_present: bool
+    status: str | None
+    brief_present: bool
+    stale: bool
+    marker_revision: str | None
+    criteria_digest: str | None
+    approval: str | None
+    pr_opener: str | None
+    approval_identity: ApprovalIdentity | None
+    allowlist_empty: bool
+
+
+@dataclass(frozen=True)
+class Provenance:
+    """One candidate record and the run GitHub's API reported for it."""
+
+    repository: str
+    workflow_path: str
+    event: str
+    ref: str
+    on_main_history: bool
+    conclusion: str
+    attempt: int
+    run_id: int
+    original_actor: str
+    triggering_actor: str
+    artifact_id: int
+    artifact_name: str
+    artifact_run_id: int
+    expired: bool
+    upload_job_name: str
+    upload_job_conclusion: str | None
+    created_at: str
+    job_started_at: str
+    job_completed_at: str
+    ambiguous: bool
+    owner: str
+    repo: str
+    subject_number: int
+
+
+@dataclass(frozen=True)
+class EvaluationSnapshot:
+    """The lookup this run will publish, plus the generation of this attempt."""
+
+    head_sha: str
+    generation: tuple[int, int]
+    closing_reference: str | None
+    issue_state: str | None
+    criteria_digest: str | None
+    approval_key: tuple[object, ...] | None
+    board_read: bool
+    result: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class LiveSnapshot:
+    """A fresh read taken under the publication group, before the status write."""
+
+    head_sha: str
+    newest_generation: tuple[int, int] | None
+    closing_reference: str | None
+    issue_state: str | None
+    criteria_digest: str | None
+    approval_key: tuple[object, ...] | None
+
+
+def parse_dispatch(issue_number: str, criteria_digest: str, freeform_fingerprint: str) -> DispatchClaim:
+    """Accept a positive decimal issue number, 64 lowercase hex, and 16 lowercase hex."""
+    if not isinstance(issue_number, str) or not _ISSUE_NUMBER.fullmatch(issue_number):
+        raise GateInputError("issue_number")
+    if not isinstance(criteria_digest, str) or not _HEX64.fullmatch(criteria_digest):
+        raise GateInputError("criteria_digest")
+    if not isinstance(freeform_fingerprint, str) or not _HEX16.fullmatch(freeform_fingerprint):
+        raise GateInputError("freeform_fingerprint")
+    return DispatchClaim(int(issue_number), criteria_digest, freeform_fingerprint)
+
+
+def record_refusal(
+    *,
+    actor: str,
+    allowlist: Sequence[str],
+    closing_pr_opener: str | None,
+    claim: DispatchClaim,
+    parsed: contract.ParsedBody,
+) -> str | None:
+    """None when this actor may upload an approval. Otherwise a refusal code and no record."""
+    if actor not in allowlist:
+        return "disallowed_actor"
+    if closing_pr_opener is not None and closing_pr_opener == actor:
+        return "implementation_opener"
+    digest = contract.criteria_digest(parsed.criteria)
+    if digest != claim.criteria_digest:
+        return "digest_mismatch"
+    if contract.fingerprint(parsed.freeform) != claim.freeform_fingerprint:
+        return "fingerprint_mismatch"
+    if not contract.approval_still_current(claim.freeform_fingerprint, parsed):
+        return "stale_brief"
+    return None
+
+
+def is_self_approval(pr_opener: str, identity: ApprovalIdentity) -> bool:
+    """True when the opener is the original actor or the triggering actor."""
+    return pr_opener == identity.original_actor or pr_opener == identity.triggering_actor
+
+
+def reference_reason(refs: Sequence[IssueRef], *, home: str = HOME_REPOSITORY) -> str | None:
+    """The closing-reference failure, or None when exactly one open home issue remains."""
+    if len(refs) == 0:
+        return "no_reference"
+    if len(refs) > 1:
+        return "multiple_references"
+    ref = refs[0]
+    if ref.repository is not None and ref.repository != home:
+        return "cross_repository"
+    if not ref.readable:
+        return "unreadable_issue"
+    if ref.state == "closed":
+        return "closed_issue"
+    return None
+
+
+def evaluate_reason(facts: LookupFacts) -> str:
+    """Closed reason for one lookup. Earlier structural checks win over the allowlist."""
+    if facts.pr_lookup_failed:
+        return "pr_lookup_failed"
+    ref_reason = reference_reason(facts.refs)
+    if ref_reason:
+        return ref_reason
+    if facts.board_lookup_failed:
+        return "board_lookup_failed"
+    if not facts.token_present:
+        return "missing_token"
+    if not facts.on_board:
+        return "off_board"
+    if facts.status not in contract.PASSING_ELIGIBILITY:
+        return "ineligible_status"
+    if not facts.brief_present:
+        return "missing_brief"
+    if facts.stale or facts.marker_revision is None:
+        return "stale_brief"
+    if facts.criteria_digest is None:
+        return "empty_criteria"
+    if facts.allowlist_empty or facts.approval is None:
+        return "missing_approval"
+    if facts.approval == "lookup_failed":
+        return "approval_lookup_failed"
+    if facts.approval == "mismatch":
+        return "approval_mismatch"
+    if facts.approval_identity is None or facts.pr_opener is None:
+        return "approval_lookup_failed"
+    if is_self_approval(facts.pr_opener, facts.approval_identity):
+        return "self_approval"
+    if facts.approval == "match":
+        return "ok"
+    return "approval_lookup_failed"
+
+
+def status_text(reason: str) -> str:
+    """Status description for ``reason``. At most 140 characters, with no issue text."""
+    text = STATUS_DESCRIPTIONS[reason]
+    if len(text) > 140:
+        raise GateInputError("description")
+    return text
+
+
+def build_approval(
+    *,
+    repository: str,
+    issue_node_id: str,
+    issue_number: int,
+    criteria_digest: str,
+    grooming_revision: str,
+) -> dict[str, object]:
+    """One approval record. ``validate_approval`` is the schema check."""
+    record: dict[str, object] = {
+        "version": contract.APPROVAL_VERSION,
+        "repository": repository,
+        "issue_node_id": issue_node_id,
+        "issue_number": issue_number,
+        "criteria_digest": criteria_digest,
+        "grooming_revision": grooming_revision,
+    }
+    contract.validate_approval(record)
+    return record
+
+
+def build_evaluation(reason: str, **fields: object) -> dict[str, object]:
+    """One evaluation record for ``reason``. Null modes drop caller values."""
+    rule = contract.REASON_RULES[reason]
+    record: dict[str, object] = {
+        "version": contract.EVALUATION_VERSION,
+        "repository": fields["repository"],
+        "pr_number": fields["pr_number"],
+        "head_sha": fields["head_sha"],
+        "run_id": fields["run_id"],
+        "run_attempt": fields["run_attempt"],
+        "result": rule.result,
+        "reason": reason,
+    }
+    if rule.identity == "absent":
+        for name in contract.ISSUE_ID_FIELDS:
+            record[name] = None
+    elif rule.identity == "present":
+        for name in contract.ISSUE_ID_FIELDS:
+            if fields.get(name) is None:
+                raise GateInputError(name)
+            record[name] = fields[name]
+    else:
+        values = [fields.get(name) for name in contract.ISSUE_ID_FIELDS]
+        if any(value is None for value in values) and any(value is not None for value in values):
+            raise GateInputError("identity")
+        for name in contract.ISSUE_ID_FIELDS:
+            record[name] = fields.get(name)
+    record["eligibility"] = None if rule.eligibility == "null" else fields.get("eligibility")
+    record["criteria_digest"] = None if rule.criteria_digest == "null" else fields.get("criteria_digest")
+    record["grooming_revision"] = None if rule.grooming_revision == "null" else fields.get("grooming_revision")
+    contract.validate_evaluation(record)
+    return record
+
+
+def _stamp(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _producer_ok(row: Provenance, kind: str) -> bool:
+    if kind == "approval":
+        allowed = [item for item in contract.PRODUCERS if item.kind == "approval"]
+    elif kind == "evaluation":
+        allowed = [item for item in contract.PRODUCERS if item.kind in ("review", "scan", "manual")]
+    else:
+        return False
+    return any(item.workflow == row.workflow_path and item.event == row.event for item in allowed)
+
+
+def provenance_trusted(row: Provenance, *, kind: str, allowlist: Sequence[str]) -> bool:
+    """True when GitHub's API attributes this artifact to one successful main attempt."""
+    if row.ambiguous or row.expired:
+        return False
+    if row.repository != HOME_REPOSITORY:
+        return False
+    if row.ref != contract.TRUSTED_REF or not row.on_main_history:
+        return False
+    if row.conclusion != "success":
+        return False
+    if not _producer_ok(row, kind):
+        return False
+    if row.original_actor not in allowlist or row.triggering_actor not in allowlist:
+        return False
+    if row.artifact_run_id != row.run_id:
+        return False
+    expected_job = APPROVAL_UPLOAD_JOB if kind == "approval" else EVALUATION_UPLOAD_JOB
+    if row.upload_job_name != expected_job or row.upload_job_conclusion != "success":
+        return False
+    if kind == "approval":
+        expected_name = contract.approval_artifact_name(row.owner, row.repo, row.subject_number, row.attempt)
+    elif kind == "evaluation":
+        expected_name = contract.evaluation_artifact_name(row.subject_number, row.attempt)
+    else:
+        return False
+    if row.artifact_name != expected_name:
+        return False
+    try:
+        created = _stamp(row.created_at)
+        started = _stamp(row.job_started_at)
+        completed = _stamp(row.job_completed_at)
+    except ValueError:
+        return False
+    return started <= created <= completed
+
+
+def newest_trusted(
+    rows: Sequence[Provenance],
+    *,
+    kind: str,
+    allowlist: Sequence[str],
+    current_run_id: int,
+    current_attempt: int,
+) -> Provenance | None:
+    """Newest trusted row by run id, then attempt. The current attempt is excluded."""
+    chosen: Provenance | None = None
+    generation: tuple[int, int] | None = None
+    for row in rows:
+        if (row.run_id, row.attempt) == (current_run_id, current_attempt):
+            continue
+        if not provenance_trusted(row, kind=kind, allowlist=allowlist):
+            continue
+        key = (row.run_id, row.attempt)
+        if generation is None or contract.generation_after(key, generation):
+            chosen = row
+            generation = key
+    return chosen
+
+
+def superseded(evaluated: tuple[int, int], newest: tuple[int, int] | None) -> bool:
+    """True when a trusted generation is equal to this attempt or newer."""
+    if newest is None:
+        return False
+    return not contract.generation_after(evaluated, newest)
+
+
+def pending_write(
+    *,
+    caller_event: str,
+    live_head: str,
+    triggering_head: str,
+    evaluated_generation: tuple[int, int],
+    newest_generation: tuple[int, int] | None,
+) -> str:
+    """Pending for review and manual dispatch. Schedule and superseded work write nothing."""
+    if caller_event not in ("workflow_run", "workflow_dispatch"):
+        return WRITE_NOTHING
+    if live_head != triggering_head:
+        return WRITE_NOTHING
+    if superseded(evaluated_generation, newest_generation):
+        return WRITE_NOTHING
+    return WRITE_PENDING
+
+
+def publication_write(evaluated: EvaluationSnapshot, live: LiveSnapshot) -> tuple[str, str | None]:
+    """The status write for one fenced publication, and the reason when it writes."""
+    if live.head_sha != evaluated.head_sha:
+        return WRITE_NOTHING, None
+    if superseded(evaluated.generation, live.newest_generation):
+        return WRITE_NOTHING, None
+    same = (
+        live.closing_reference == evaluated.closing_reference
+        and live.issue_state == evaluated.issue_state
+        and live.criteria_digest == evaluated.criteria_digest
+        and live.approval_key == evaluated.approval_key
+    )
+    if not same:
+        return WRITE_FAILURE, "inputs_changed"
+    if evaluated.result == "success" and evaluated.reason == "ok" and evaluated.board_read:
+        return WRITE_SUCCESS, "ok"
+    if evaluated.result == "failure":
+        return WRITE_FAILURE, evaluated.reason
+    return WRITE_FAILURE, "board_lookup_failed"
+
+
+def _workflow_text(name: str) -> str:
+    path = Path(__file__).resolve().parents[1] / "workflows" / name
+    return path.read_text(encoding="utf-8")
+
+
+def _job(text: str, name: str) -> str:
+    marker = f"\n  {name}:\n"
+    start = text.find(marker)
+    if start < 0:
+        raise GateInputError(name)
+    lines = text[start + 1 :].splitlines()
+    chunk = [lines[0]]
+    for line in lines[1:]:
+        if _JOB_HEAD.match(line):
+            break
+        chunk.append(line)
+    return "\n".join(chunk) + "\n"
+
+
+def _permissions(job: str) -> str:
+    match = re.search(r"(?m)^    permissions:\n((?:      .+\n)+)", job)
+    if not match:
+        raise GateInputError("permissions")
+    return match.group(1)
+
+
+def _run_blocks(text: str) -> list[str]:
+    blocks: list[str] = []
+    lines = text.splitlines()
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        inline = re.match(r"^\s*run:\s*(\S.*)$", line)
+        if inline:
+            blocks.append(inline.group(1))
+        index += 1
+    return blocks
+
+
+def _require(condition: bool, message: str, failures: list[str]) -> None:
+    if not condition:
+        failures.append(message)
+
+
+def _assert_workflows(failures: list[str]) -> None:
+    approval = _workflow_text("grooming-approval.yml")
+    review = _workflow_text("groomed-issue.yml")
+    evaluate = _workflow_text("groomed-issue-evaluate.yml")
+    files = {
+        "grooming-approval.yml": approval,
+        "groomed-issue.yml": review,
+        "groomed-issue-evaluate.yml": evaluate,
+    }
+    for name, text in files.items():
+        _require("pull_request_target" not in text, f"{name} pull_request_target", failures)
+        _require("secrets: inherit" not in text, f"{name} secrets inherit", failures)
+        _require("XAI_API_KEY" not in text, f"{name} model key", failures)
+        _require(text.split("jobs:", 1)[0].count("\npermissions: {}") == 1, f"{name} top permissions", failures)
+        _require(f"actions/checkout@{CHECKOUT_SHA}" in text, f"{name} checkout pin", failures)
+        _require(re.search(r"uses:\s+\S+@v\d+", text) is None, f"{name} floating action", failures)
+        for block in _run_blocks(text):
+            _require("${{" not in block, f"{name} run interpolation", failures)
+            command = block.strip().split()[-1]
+            _require(command in RUNTIME_COMMANDS, f"{name} command {command}", failures)
+        for job_name in re.findall(r"(?m)^  ([A-Za-z0-9_-]+):\s*$", text.split("jobs:", 1)[1]):
+            job = _job(text, job_name)
+            if "uses:" in job and "runs-on:" not in job:
+                continue
+            _require(f"timeout-minutes: {JOB_TIMEOUT_MINUTES}" in job, f"{name} {job_name} timeout", failures)
+            _require("persist-credentials: false" in job, f"{name} {job_name} credentials", failures)
+    _require("workflow_dispatch:" in approval, "approval trigger", failures)
+    _require("environment:" not in approval, "approval environment", failures)
+    _require("BOARD_READ_TOKEN" not in approval, "approval board token", failures)
+    _require("concurrency:" not in approval, "approval concurrency", failures)
+    _require(f"retention-days: {ARTIFACT_RETENTION_DAYS}" in approval, "approval retention", failures)
+    _require("steps.record.outputs.artifact_name" in approval, "approval artifact name", failures)
+    _require(f"actions/upload-artifact@{UPLOAD_SHA}" in approval, "approval upload pin", failures)
+    _require("github.ref == 'refs/heads/main'" in approval, "approval main ref", failures)
+    approve = _job(approval, "approve")
+    _require(
+        _permissions(approve)
+        == "      contents: read\n      issues: read\n      pull-requests: read\n      actions: read\n",
+        "approve permissions",
+        failures,
+    )
+    _require("workflow_run:" in review and "\n      - CI\n" in review and "requested" in review, "review trigger", failures)
+    _require("concurrency:" not in _job(review, "resolve"), "resolve concurrency", failures)
+    resolve = _job(review, "resolve")
+    _require(
+        _permissions(resolve) == "      contents: read\n      actions: read\n      pull-requests: read\n",
+        "resolve permissions",
+        failures,
+    )
+    caller = _job(review, "evaluate")
+    _require("uses: ./.github/workflows/groomed-issue-evaluate.yml" in caller, "caller uses", failures)
+    _require("cancel-in-progress: false" in caller and "queue: max" in caller, "caller queue", failures)
+    _require("groomed-issue-pr-" not in caller.split("concurrency:", 1)[0], "group is an output", failures)
+    _require("needs.resolve.outputs.publication_group" in caller, "caller group output", failures)
+    _require("secrets: inherit" not in caller, "caller inherit", failures)
+    _require("BOARD_READ_TOKEN: ${{ secrets.BOARD_READ_TOKEN }}" in caller, "caller secret map", failures)
+    _require(
+        _permissions(caller)
+        == "      contents: read\n      actions: read\n      issues: read\n      pull-requests: read\n      statuses: write\n",
+        "caller permissions",
+        failures,
+    )
+    _require("pr_number:" in caller and "head_sha:" in caller, "caller inputs", failures)
+    _require(evaluate.count("environment:") == 1, "one environment", failures)
+    _require("environment: groomed-issue" in _job(evaluate, "lookup"), "lookup environment", failures)
+    _require("concurrency:" not in evaluate, "called workflow concurrency", failures)
+    _require("BOARD_READ_TOKEN:" in evaluate.split("jobs:", 1)[0], "secret declared", failures)
+    _require("required: true" in evaluate.split("jobs:", 1)[0], "secret required", failures)
+    lookup = _job(evaluate, "lookup")
+    _require("BOARD_READ_TOKEN: ${{ secrets.BOARD_READ_TOKEN }}" in lookup, "lookup secret", failures)
+    _require("statuses:" not in _permissions(lookup), "lookup writes statuses", failures)
+    _require(
+        _permissions(lookup)
+        == "      contents: read\n      actions: read\n      issues: read\n      pull-requests: read\n",
+        "lookup permissions",
+        failures,
+    )
+    fence_permissions = "      contents: read\n      actions: read\n      pull-requests: read\n      statuses: write\n"
+    publish_permissions = (
+        "      contents: read\n      actions: read\n      issues: read\n"
+        "      pull-requests: read\n      statuses: write\n"
+    )
+    _require(_permissions(_job(evaluate, "fence")) == fence_permissions, "fence permissions", failures)
+    _require(_permissions(_job(evaluate, "pending")) == fence_permissions, "pending permissions", failures)
+    _require(_permissions(_job(evaluate, "upload")) == publish_permissions, "upload permissions", failures)
+    _require(_permissions(_job(evaluate, "publish")) == publish_permissions, "publish permissions", failures)
+    _require(f"retention-days: {ARTIFACT_RETENTION_DAYS}" in _job(evaluate, "upload"), "upload retention", failures)
+    _require("steps.stage.outputs.artifact_name" in _job(evaluate, "upload"), "evaluation artifact name", failures)
+    _require(f"actions/upload-artifact@{UPLOAD_SHA}" in evaluate, "evaluation upload pin", failures)
+    for job_name in ("fence", "pending", "lookup", "upload", "publish"):
+        _require(job_name in evaluate, job_name, failures)
+
+
+def _passing_facts(**overrides: object) -> LookupFacts:
+    facts = LookupFacts(
+        pr_lookup_failed=False,
+        refs=(IssueRef(HOME_REPOSITORY, 902, True, "open"),),
+        on_board=True,
+        board_lookup_failed=False,
+        token_present=True,
+        status="Todo",
+        brief_present=True,
+        stale=False,
+        marker_revision="a" * 16,
+        criteria_digest="b" * 64,
+        approval="match",
+        pr_opener="author",
+        approval_identity=ApprovalIdentity("approver", "approver-rerun"),
+        allowlist_empty=False,
+    )
+    if not overrides:
+        return facts
+    values = facts.__dict__.copy()
+    values.update(overrides)
+    return LookupFacts(**values)
+
+
+def _provenance(**overrides: object) -> Provenance:
+    row = Provenance(
+        repository=HOME_REPOSITORY,
+        workflow_path=".github/workflows/grooming-approval.yml",
+        event="workflow_dispatch",
+        ref=contract.TRUSTED_REF,
+        on_main_history=True,
+        conclusion="success",
+        attempt=2,
+        run_id=40,
+        original_actor="approver",
+        triggering_actor="approver",
+        artifact_id=7,
+        artifact_name=contract.approval_artifact_name("kazetsukaimiko", "freedriver-web", 902, 2),
+        artifact_run_id=40,
+        expired=False,
+        upload_job_name=APPROVAL_UPLOAD_JOB,
+        upload_job_conclusion="success",
+        created_at="2026-12-03T00:01:00Z",
+        job_started_at="2026-12-03T00:00:00Z",
+        job_completed_at="2026-12-03T00:02:00Z",
+        ambiguous=False,
+        owner="kazetsukaimiko",
+        repo="freedriver-web",
+        subject_number=902,
+    )
+    if not overrides:
+        return row
+    values = row.__dict__.copy()
+    values.update(overrides)
+    return Provenance(**values)
+
+
+def _eval_fields() -> dict[str, object]:
+    return {
+        "repository": HOME_REPOSITORY,
+        "pr_number": 12,
+        "head_sha": "a" * 40,
+        "run_id": 10,
+        "run_attempt": 1,
+        "issue_repository": HOME_REPOSITORY,
+        "issue_node_id": "I_node",
+        "issue_number": 902,
+        "eligibility": "Todo",
+        "criteria_digest": "b" * 64,
+        "grooming_revision": "c" * 16,
+    }
+
+
+def _snapshot(**overrides: object) -> EvaluationSnapshot:
+    row = EvaluationSnapshot(
+        head_sha="a" * 40,
+        generation=(10, 1),
+        closing_reference=f"{HOME_REPOSITORY}#902",
+        issue_state="open",
+        criteria_digest="b" * 64,
+        approval_key=(HOME_REPOSITORY, "I_node", "b" * 64, "c" * 16),
+        board_read=True,
+        result="success",
+        reason="ok",
+    )
+    if not overrides:
+        return row
+    values = row.__dict__.copy()
+    values.update(overrides)
+    return EvaluationSnapshot(**values)
+
+
+def _live(**overrides: object) -> LiveSnapshot:
+    row = LiveSnapshot(
+        head_sha="a" * 40,
+        newest_generation=(9, 1),
+        closing_reference=f"{HOME_REPOSITORY}#902",
+        issue_state="open",
+        criteria_digest="b" * 64,
+        approval_key=(HOME_REPOSITORY, "I_node", "b" * 64, "c" * 16),
+    )
+    if not overrides:
+        return row
+    values = row.__dict__.copy()
+    values.update(overrides)
+    return LiveSnapshot(**values)
+
+
+def _sample_body(freeform: str, marker: str, criteria: str) -> contract.ParsedBody:
+    body = (
+        f"{freeform}\n\n## HTE brief\n\n<!-- hte-brief v1 freeform:{marker} -->\n\n"
+        f"**Goal:** g\n\n**Acceptance criteria:**\n\n- {criteria}\n"
+    )
+    return contract.parse_body(body)
+
+
+def self_test() -> None:
+    """Check the pure gate and the workflow files. Exit non-zero on a difference."""
+    failures: list[str] = []
+    try:
+        _assert_workflows(failures)
+    except GateInputError as exc:
+        failures.append(str(exc))
+    if APPROVER_ALLOWLIST != ():
+        failures.append("allowlist drifted from the empty #896 list")
+    claim = parse_dispatch("902", "d" * 64, "e" * 16)
+    if claim.issue_number != 902:
+        failures.append("dispatch parse")
+    for bad in (
+        ("0", "d" * 64, "e" * 16),
+        ("01", "d" * 64, "e" * 16),
+        ("902", "D" * 64, "e" * 16),
+        ("902", "d" * 63, "e" * 16),
+        ("902", "d" * 64, "E" * 16),
+        ("902", "d" * 64, "e" * 15),
+    ):
+        try:
+            parse_dispatch(*bad)
+            failures.append(f"accepted dispatch {bad[0]}")
+        except GateInputError:
+            pass
+    freeform = "Ship the gate."
+    marker = contract.fingerprint(freeform)
+    parsed = _sample_body(freeform, marker, "one criterion")
+    digest = contract.criteria_digest(parsed.criteria)
+    good = DispatchClaim(902, digest or "", marker)
+    if record_refusal(actor="approver", allowlist=("approver",), closing_pr_opener=None, claim=good, parsed=parsed):
+        failures.append("fresh approval refused")
+    if record_refusal(actor="other", allowlist=(), closing_pr_opener=None, claim=good, parsed=parsed) != "disallowed_actor":
+        failures.append("empty allowlist")
+    if (
+        record_refusal(
+            actor="approver",
+            allowlist=("approver",),
+            closing_pr_opener="approver",
+            claim=DispatchClaim(902, "f" * 64, marker),
+            parsed=parsed,
+        )
+        != "implementation_opener"
+    ):
+        failures.append("opener check order")
+    if record_refusal(actor="approver", allowlist=("approver",), closing_pr_opener=None, claim=DispatchClaim(902, "f" * 64, marker), parsed=parsed) != "digest_mismatch":
+        failures.append("digest mismatch")
+    if record_refusal(actor="approver", allowlist=("approver",), closing_pr_opener=None, claim=DispatchClaim(902, digest or "", "a" * 16), parsed=parsed) != "fingerprint_mismatch":
+        failures.append("fingerprint mismatch")
+    stale = _sample_body(freeform, "a" * 16, "one criterion")
+    if record_refusal(actor="approver", allowlist=("approver",), closing_pr_opener=None, claim=DispatchClaim(902, contract.criteria_digest(stale.criteria) or "", contract.fingerprint(freeform)), parsed=stale) != "stale_brief":
+        failures.append("stale marker")
+    cases: list[tuple[dict[str, object], str]] = [
+        ({"pr_lookup_failed": True}, "pr_lookup_failed"),
+        ({"refs": ()}, "no_reference"),
+        ({"refs": (IssueRef(HOME_REPOSITORY, 1, True, "open"), IssueRef(HOME_REPOSITORY, 2, True, "open"))}, "multiple_references"),
+        ({"refs": (IssueRef("kazetsukaimiko/hte-tasks", 3, True, "open"),)}, "cross_repository"),
+        ({"refs": (IssueRef("other/public", 4, True, "open"),)}, "cross_repository"),
+        ({"refs": (IssueRef("kazetsukaimiko/hte-tasks", 3, False, None),)}, "cross_repository"),
+        ({"refs": (IssueRef(None, None, False, None),)}, "unreadable_issue"),
+        ({"refs": (IssueRef(HOME_REPOSITORY, 5, True, "closed"),)}, "closed_issue"),
+        ({"board_lookup_failed": True}, "board_lookup_failed"),
+        ({"token_present": False}, "missing_token"),
+        ({"on_board": False}, "off_board"),
+        ({"status": "Grooming"}, "ineligible_status"),
+        ({"status": "Waiting"}, "ineligible_status"),
+        ({"status": "Running epics"}, "ineligible_status"),
+        ({"status": "Done"}, "ineligible_status"),
+        ({"status": "Other"}, "ineligible_status"),
+        ({"brief_present": False, "marker_revision": None, "criteria_digest": None}, "missing_brief"),
+        ({"stale": True}, "stale_brief"),
+        ({"marker_revision": None}, "stale_brief"),
+        ({"criteria_digest": None}, "empty_criteria"),
+        ({"approval": None}, "missing_approval"),
+        ({"allowlist_empty": True}, "missing_approval"),
+        ({"allowlist_empty": True, "status": "Done"}, "ineligible_status"),
+        ({"approval": "lookup_failed"}, "approval_lookup_failed"),
+        ({"approval": "mismatch"}, "approval_mismatch"),
+        ({"pr_opener": "approver"}, "self_approval"),
+        ({"pr_opener": "approver-rerun"}, "self_approval"),
+        ({"status": "In progress"}, "ok"),
+        ({"status": "In review"}, "ok"),
+        ({"pr_opener": "dependabot[bot]"}, "ok"),
+    ]
+    for overrides, expected in cases:
+        got = evaluate_reason(_passing_facts(**overrides))
+        if got != expected:
+            failures.append(f"reason {expected} got {got}")
+    if evaluate_reason(_passing_facts()) != "ok":
+        failures.append("todo success")
+    if not is_self_approval("approver", ApprovalIdentity("approver", "other")):
+        failures.append("original actor order")
+    if not is_self_approval("other", ApprovalIdentity("approver", "other")):
+        failures.append("rerun actor order")
+    allow = ("approver",)
+    if not provenance_trusted(_provenance(), kind="approval", allowlist=allow):
+        failures.append("trusted approval")
+    rejects = (
+        {"repository": "other/repo"},
+        {"ref": "refs/heads/topic", "on_main_history": False},
+        {"on_main_history": False},
+        {"conclusion": "failure"},
+        {"workflow_path": ".github/workflows/groomed-issue.yml", "event": "workflow_run"},
+        {"event": "schedule"},
+        {"expired": True},
+        {"ambiguous": True},
+        {"artifact_run_id": 41},
+        {"artifact_name": "other"},
+        {"upload_job_name": "upload"},
+        {"upload_job_conclusion": "failure"},
+        {"original_actor": "stranger"},
+        {"triggering_actor": "stranger"},
+        {"created_at": "2026-12-03T00:03:00Z"},
+        {"attempt": 3},
+    )
+    for item in rejects:
+        if provenance_trusted(_provenance(**item), kind="approval", allowlist=allow):
+            failures.append(f"trusted bad approval {item}")
+    if provenance_trusted(_provenance(), kind="approval", allowlist=()):
+        failures.append("empty allowlist trusted an approval")
+    evaluation = _provenance(
+        workflow_path=".github/workflows/groomed-issue.yml",
+        event="workflow_run",
+        upload_job_name=EVALUATION_UPLOAD_JOB,
+        artifact_name=contract.evaluation_artifact_name(12, 2),
+        subject_number=12,
+        run_id=50,
+        artifact_run_id=50,
+    )
+    if not provenance_trusted(evaluation, kind="evaluation", allowlist=allow):
+        failures.append("trusted evaluation")
+    off_ref = _provenance(
+        workflow_path=".github/workflows/groomed-issue-scan.yml",
+        event="schedule",
+        ref="refs/heads/topic",
+        on_main_history=False,
+        upload_job_name=EVALUATION_UPLOAD_JOB,
+        artifact_name=contract.evaluation_artifact_name(12, 2),
+        subject_number=12,
+    )
+    if provenance_trusted(off_ref, kind="evaluation", allowlist=allow):
+        failures.append("off-main evaluation")
+    high_untrusted = _provenance(run_id=90, artifact_run_id=90, conclusion="failure")
+    low_trusted = _provenance(run_id=30, artifact_run_id=30)
+    current = _provenance(run_id=100, artifact_run_id=100, attempt=1, artifact_name=contract.approval_artifact_name("kazetsukaimiko", "freedriver-web", 902, 1))
+    chosen = newest_trusted((high_untrusted, current, low_trusted), kind="approval", allowlist=allow, current_run_id=100, current_attempt=1)
+    if chosen is None or chosen.run_id != 30:
+        failures.append("newest trusted page")
+    if pending_write(caller_event="schedule", live_head="a", triggering_head="a", evaluated_generation=(10, 1), newest_generation=None) != WRITE_NOTHING:
+        failures.append("schedule pending")
+    if pending_write(caller_event="workflow_dispatch", live_head="a", triggering_head="a", evaluated_generation=(10, 1), newest_generation=(9, 1)) != WRITE_PENDING:
+        failures.append("manual pending")
+    if pending_write(caller_event="workflow_run", live_head="a", triggering_head="b", evaluated_generation=(10, 1), newest_generation=None) != WRITE_NOTHING:
+        failures.append("stale head pending")
+    if pending_write(caller_event="workflow_run", live_head="a", triggering_head="a", evaluated_generation=(8, 1), newest_generation=(9, 2)) != WRITE_NOTHING:
+        failures.append("older rerun pending")
+    if publication_write(_snapshot(), _live()) != (WRITE_SUCCESS, "ok"):
+        failures.append("publish success")
+    if publication_write(_snapshot(), _live(head_sha="b" * 40)) != (WRITE_NOTHING, None):
+        failures.append("changed head")
+    if publication_write(_snapshot(generation=(8, 1)), _live(newest_generation=(9, 1)))[0] != WRITE_NOTHING:
+        failures.append("newer generation")
+    mismatch = publication_write(_snapshot(), _live(issue_state="closed"))
+    if mismatch != (WRITE_FAILURE, "inputs_changed"):
+        failures.append(f"same-head mismatch {mismatch}")
+    failed = publication_write(_snapshot(result="failure", reason="no_reference"), _live())
+    if failed != (WRITE_FAILURE, "no_reference"):
+        failures.append("publish failure")
+    unread = publication_write(_snapshot(board_read=False), _live())
+    if unread != (WRITE_FAILURE, "board_lookup_failed"):
+        failures.append("success without board read")
+    marker_text = "SYNTHETIC-MARKER-902"
+    error = http_failure("board", 500, marker_text)
+    if marker_text in str(error) or error.status != 500 or error.operation != "board":
+        failures.append("http body leaked")
+    for reason in contract.REASON_RULES:
+        text = status_text(reason)
+        if marker_text in text or len(text) > 140:
+            failures.append(f"description {reason}")
+    full = _eval_fields()
+    for reason, rule in contract.REASON_RULES.items():
+        fields = dict(full)
+        if rule.eligibility == "ineligible":
+            fields["eligibility"] = "Done"
+        try:
+            record = build_evaluation(reason, **fields)
+        except contract.ContractError:
+            failures.append(f"build {reason}")
+            continue
+        if record["reason"] != reason or record["result"] != rule.result:
+            failures.append(f"build fields {reason}")
+    approval_record = build_approval(
+        repository=HOME_REPOSITORY,
+        issue_node_id="I_node",
+        issue_number=902,
+        criteria_digest="d" * 64,
+        grooming_revision="e" * 16,
+    )
+    if approval_record["version"] != contract.APPROVAL_VERSION:
+        failures.append("approval builder")
+    try:
+        build_evaluation("inputs_changed", **{**full, "issue_number": None})
+        failures.append("partial identity")
+    except GateInputError:
+        pass
+    if failures:
+        for item in failures:
+            print(item, file=sys.stderr)
+        raise SystemExit(1)
+    print(f"groomed_issue_gate self-test: ok ({len(contract.REASON_RULES)} reasons)")
+
+
+def main(argv: Sequence[str]) -> None:
+    if list(argv) == ["--self-test"]:
+        self_test()
+        return
+    if len(argv) == 1 and argv[0] in RUNTIME_COMMANDS:
+        print(f"groomed_issue_gate: {argv[0]} waits for the implementation commit", file=sys.stderr)
+        raise SystemExit(2)
+    print("usage: groomed_issue_gate.py --self-test", file=sys.stderr)
+    raise SystemExit(2)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

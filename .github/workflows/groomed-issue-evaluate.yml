@@ -1,0 +1,175 @@
+name: Groomed issue evaluate
+
+# Reusable evaluation. The caller passes the pull request number, the head and
+# BOARD_READ_TOKEN by name. Generation and event come from the caller run.
+# Lookup is the only job in the groomed-issue environment.
+on:
+  workflow_call:
+    inputs:
+      pr_number:
+        required: true
+        type: number
+      head_sha:
+        required: true
+        type: string
+    secrets:
+      BOARD_READ_TOKEN:
+        required: true
+
+permissions: {}
+
+jobs:
+  fence:
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      statuses: write
+    outputs:
+      proceed: ${{ steps.fence.outputs.proceed }}
+      write_pending: ${{ steps.fence.outputs.write_pending }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Recheck the head and generation
+        id: fence
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          CALLER_EVENT: ${{ github.event_name }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: python3 .github/scripts/groomed_issue_gate.py fence
+
+  pending:
+    needs: fence
+    if: needs.fence.outputs.proceed == 'true' && needs.fence.outputs.write_pending == 'true'
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Mark Groomed Issue pending
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+        run: python3 .github/scripts/groomed_issue_gate.py pending
+
+  lookup:
+    needs: [fence, pending]
+    if: always() && needs.fence.outputs.proceed == 'true' && (needs.pending.result == 'success' || needs.pending.result == 'skipped')
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    environment: groomed-issue
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+      pull-requests: read
+    outputs:
+      upload: ${{ steps.lookup.outputs.upload }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Look up the issue and the approval
+        id: lookup
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BOARD_READ_TOKEN: ${{ secrets.BOARD_READ_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          CALLER_EVENT: ${{ github.event_name }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          LOOKUP_DIR: ${{ runner.temp }}/groomed-issue
+        run: python3 .github/scripts/groomed_issue_gate.py lookup
+
+  upload:
+    needs: [fence, lookup]
+    if: needs.lookup.result == 'success' && needs.lookup.outputs.upload == 'true'
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Stage the evaluation artifact
+        id: stage
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          LOOKUP_DIR: ${{ runner.temp }}/groomed-issue
+        run: python3 .github/scripts/groomed_issue_gate.py upload
+
+      - name: Upload the evaluation artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ steps.stage.outputs.artifact_name }}
+          path: ${{ runner.temp }}/groomed-issue/evaluation.json
+          retention-days: 90
+          if-no-files-found: error
+
+  publish:
+    needs: [fence, pending, lookup, upload]
+    if: always() && needs.fence.outputs.proceed == 'true' && (needs.lookup.result == 'success' || needs.lookup.result == 'failure')
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Publish Groomed Issue
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          LOOKUP_DIR: ${{ runner.temp }}/groomed-issue
+        run: python3 .github/scripts/groomed_issue_gate.py publish

@@ -74,7 +74,7 @@ The live command route is blocked on [#25](https://github.com/kazetsukaimiko/fre
 
 ## Groomed issue contract
 
-The contract module is `.github/scripts/groomed_issue_contract.py`. It holds the brief parser, the criteria digest, the two versioned records, the generation rule and the shared names. The gate is unpublished. Later cards import this module.
+The contract module is `.github/scripts/groomed_issue_contract.py`. It holds the brief parser, the criteria digest, the two versioned records, the generation rule and the shared names. The gate module is `.github/scripts/groomed_issue_gate.py`. It imports this contract. `Groomed Issue` is in observation: the required checks stay on their current workflows.
 
 The parser follows HTE plugin commit `1cba7a300802cd2ef373303e24001ec184f47bc8` (`hte_board/markdown_brief.py`). Frozen expectations live in `.github/scripts/fixtures/groomed_issue/`, including that commit in `PLUGIN_COMMIT`. The Web CI maintainer updates the module and the fixtures together when the plugin's parsing rule changes. A CRLF heading yields no brief. Normalization runs inside the fingerprint, after the heading search. A wrapped list line joins with one space. A bold label outside the plugin's six labels stays inside the current section.
 
@@ -126,6 +126,18 @@ Field forms apply to non-null values. Repository strings match `owner/name`. A h
 | inputs_changed | failure | all present or all null | null or a listed Status | null or 64 hex | null or 16 hex |
 
 Pull request identity (`repository`, `pr_number`, `head_sha`) and generation (`run_id`, `run_attempt`) are present on every evaluation record. `inputs_changed` records the newly observed snapshot. `changed_reason` returns the current reason when the result, the reason, or the input key differs, and returns nothing when all three match. Identical inputs that still fail with a new reason publish that reason.
+
+## Groomed Issue gate
+
+A pull request's closing reference is the one issue GitHub lists in `closingIssuesReferences`. The accepted form is a single open issue in `kazetsukaimiko/freedriver-web` that sits on HTE Project 8 with Status Todo, In progress, or In review, and whose brief marker still matches the freeform text and a non-empty acceptance-criteria list. The newest trusted approval record matches that issue's repository, node id, criteria digest and grooming revision. The pull request author is neither the original approval actor nor the rerun actor.
+
+An approver records grooming by running the **Grooming approval** workflow on `main`. The workflow asks for the issue number, the criteria digest and the freeform fingerprint the approver examined, and it recomputes both from the issue. `APPROVER_ALLOWLIST` in `.github/scripts/groomed_issue_gate.py` is the allowlist. It is empty until the accounts named on #896 are written there, and an empty list refuses every approval.
+
+`Groomed Issue` is the commit status this gate publishes. It is in observation: `Principled Engineering Review`, `Security Review`, `pr-ready-when-green`, the shadow review and the OpenBot notifier keep their current behavior. Release-please and Dependabot pull requests take the same path as any other pull request.
+
+The `groomed-issue` environment holds `BOARD_READ_TOKEN` (`read:project`, main only). Sysadmin rotates that token every 90 days. The lookup job is the only job that reads it. Approval artifacts and evaluation artifacts are kept for 90 days.
+
+When the status fails, the description names the repair: add one closing issue, drop the extra references, use an issue in this repository, reopen it, add it to Project 8, move it to Todo, In progress, or In review, add a brief and criteria, or record a fresh approval. A missing token or a failed lookup is for Sysadmin and a re-run. A pull request author who recorded the approval asks another approver to record it. Re-running an older run leaves the newer result in place, because the publication group compares generations and writes only for the current head. A cancelled overflow run, past the pending limit of 100, leaves that head for the scanner in #903. An expired token, a board outage, or an expired approval record is a failed status with its reason; restoring the token, the board, or a fresh approval, then re-running the gate, publishes the new result.
 
 ## Changelog
 

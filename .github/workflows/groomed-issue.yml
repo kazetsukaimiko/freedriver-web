@@ -1,0 +1,66 @@
+name: Groomed issue
+
+# Review path for Groomed Issue. CI's requested run is the trigger. The listener
+# resolves one live pull request, then the caller job holds the publication group
+# for the whole reusable evaluation.
+on:
+  workflow_run:
+    workflows:
+      - CI
+    types: [requested]
+
+permissions: {}
+
+jobs:
+  resolve:
+    timeout-minutes: 5
+    if: github.repository == 'kazetsukaimiko/freedriver-web'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      bound: ${{ steps.resolve.outputs.bound }}
+      pr_number: ${{ steps.resolve.outputs.pr_number }}
+      head_sha: ${{ steps.resolve.outputs.head_sha }}
+      publication_group: ${{ steps.resolve.outputs.publication_group }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Resolve the pull request
+        id: resolve
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          UPSTREAM_RUN_ID: ${{ github.event.workflow_run.id }}
+          UPSTREAM_EVENT: ${{ github.event.workflow_run.event }}
+          UPSTREAM_WORKFLOW: ${{ github.event.workflow_run.path }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: python3 .github/scripts/groomed_issue_gate.py resolve
+
+  evaluate:
+    needs: resolve
+    if: needs.resolve.outputs.bound == 'true'
+    concurrency:
+      group: ${{ needs.resolve.outputs.publication_group }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+      pull-requests: read
+      statuses: write
+    uses: ./.github/workflows/groomed-issue-evaluate.yml
+    with:
+      pr_number: ${{ fromJSON(needs.resolve.outputs.pr_number) }}
+      head_sha: ${{ needs.resolve.outputs.head_sha }}
+    secrets:
+      BOARD_READ_TOKEN: ${{ secrets.BOARD_READ_TOKEN }}
