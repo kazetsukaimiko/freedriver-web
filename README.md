@@ -72,6 +72,61 @@ Phone + code sign-in for house users. The `sms` service and the Keycloak `freedr
 
 The live command route is blocked on [#25](https://github.com/kazetsukaimiko/freedriver-web/issues/25) and Security sign-off on [#27](https://github.com/kazetsukaimiko/freedriver-web/issues/27).
 
+## Groomed issue contract
+
+The contract module is `.github/scripts/groomed_issue_contract.py`. It holds the brief parser, the criteria digest, the two versioned records, the generation rule and the shared names. The gate is unpublished. Later cards import this module.
+
+The parser follows HTE plugin commit `1cba7a300802cd2ef373303e24001ec184f47bc8` (`hte_board/markdown_brief.py`). Frozen expectations live in `.github/scripts/fixtures/groomed_issue/`, including that commit in `PLUGIN_COMMIT`. The Web CI maintainer updates the module and the fixtures together when the plugin's parsing rule changes. A CRLF heading yields no brief. Normalization runs inside the fingerprint, after the heading search. A wrapped list line joins with one space. A bold label outside the plugin's six labels stays inside the current section.
+
+`criteria-digest v1` is the SHA-256 hex of the parsed acceptance-criteria items joined by one newline. An empty criteria list has no digest.
+
+`grooming_revision` is the 16-hex fingerprint in the signed brief marker, the revision the reviewer saw. A fresh approval is required when the current issue differs. A missing marker cannot attest to a reviewed revision. An approval attests the criteria and the freeform text. Goal, scope, out of scope, design notes and open questions sit outside that attestation.
+
+Approval version `grooming-approval-v1`, zip member `approval.json`, artifact name `grooming-approval-v1-{owner}-{repo}-{issue_number}-a{attempt}`. Each retry keeps its own name. Fields, all present: `version`, `repository`, `issue_node_id`, `issue_number`, `criteria_digest`, `grooming_revision`.
+
+Evaluation version `grooming-evaluation-v1`, zip member `evaluation.json`, artifact name `grooming-evaluation-v1-pr-{pr_number}-a{run_attempt}`. The review path, the scan and the manual dispatch share that name shape. Fields: `version`, `repository`, `pr_number`, `head_sha`, `issue_repository`, `issue_node_id`, `issue_number`, `eligibility`, `criteria_digest`, `grooming_revision`, `result`, `reason`, `run_id`, `run_attempt`. Every key is present. A value is null only where the reason table says so.
+
+| Kind | Workflow | Event |
+| --- | --- | --- |
+| approval | `.github/workflows/grooming-approval.yml` | `workflow_dispatch` |
+| review evaluation | `.github/workflows/groomed-issue.yml` | `workflow_run` |
+| scan evaluation | `.github/workflows/groomed-issue-scan.yml` | `schedule` |
+| manual evaluation | `.github/workflows/groomed-issue-scan.yml` | `workflow_dispatch` |
+
+Trusted ref: `refs/heads/main`. The review `workflow_run` source is `.github/workflows/ci.yml` with action `requested`.
+
+Generations order by run id, then attempt, as integers, so 10 ranks after 9. The input key is head SHA, governing issue node id, eligibility, criteria digest and grooming revision. Two keys are equal when all five fields are equal. Decision 3 is open. The consumer rule for a changed evaluation is unset.
+
+Publication group `groomed-issue-pr-{pr_number}` applies to the two evaluation workflows. Every writer in the group sets `cancel-in-progress: false` and `queue: max`. The approval workflow stays outside the group. [GitHub concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency) gives `queue: max` a pending limit of 100; further runs are cancelled, and FIFO order is not guaranteed.
+
+Status contexts: `Groomed Issue` and `Acceptance Criteria Review`. Passing board Status values are Todo, In progress and In review.
+
+Field forms apply to non-null values. Repository strings match `owner/name`. A head SHA is 40 lowercase hex, a criteria digest is 64 lowercase hex, and a grooming revision is 16 lowercase hex. Numbers and generation are positive integers. JSON `true` and `false` are rejected. An issue node id is `I_` plus letters, digits, `_` or `-`, or legacy base64 of the ASCII text `05:Issue` plus digits.
+
+| Reason | Result | Issue identity | Eligibility | Criteria digest | Grooming revision |
+| --- | --- | --- | --- | --- | --- |
+| ok | success | present | Todo, In progress or In review | present | present |
+| no_reference | failure | null | null | null | null |
+| multiple_references | failure | null | null | null | null |
+| pr_lookup_failed | failure | null | null | null | null |
+| unreadable_issue | failure | null | null | null | null |
+| cross_repository | failure | present | null | null | null |
+| closed_issue | failure | present | null | null | null |
+| board_lookup_failed | failure | present | null | null | null |
+| missing_token | failure | present | null | null | null |
+| off_board | failure | present | null | null | null |
+| ineligible_status | failure | present | Other, Grooming, Waiting, Running epics or Done | null | null |
+| missing_brief | failure | present | Todo, In progress or In review | null | null |
+| stale_brief | failure | present | Todo, In progress or In review | null | present |
+| empty_criteria | failure | present | Todo, In progress or In review | null | present |
+| missing_approval | failure | present | a listed Status | present | present |
+| approval_mismatch | failure | present | a listed Status | present | present |
+| self_approval | failure | present | a listed Status | present | present |
+| approval_lookup_failed | failure | present | a listed Status | present | present |
+| inputs_changed | failure | all present or all null | null or a listed Status | null or 64 hex | null or 16 hex |
+
+Pull request identity (`repository`, `pr_number`, `head_sha`) and generation (`run_id`, `run_attempt`) are present on every evaluation record. `inputs_changed` records the newly observed snapshot. Decision 3 is open, so this table fixes the record shape and leaves the consumer's change check unset.
+
 ## Changelog
 
 `GET /api/changelog` serves the changelog packaged in the jar at the classpath path `changelog/CHANGELOG.md` as plain text to the `portal-admin`, `dashboard` and `changelog` roles, and answers 404 while the jar has no changelog file. The portal shows it at `/changelog`, linked from the build stamp. Contract and file path for the release job: [`docs/changelog.md`](docs/changelog.md).

@@ -1,0 +1,13 @@
+{
+  "freeform": "Unknown label",
+  "brief_present": true,
+  "marker": "4434cdb3dc5cdc3a",
+  "stale": false,
+  "criteria": [
+    "first **Notes:** stays in the item",
+    "second"
+  ],
+  "fingerprint": "4434cdb3dc5cdc3a",
+  "criteria_digest": "b78876a894e394f93361b3faebdaa8a6e3149605ebcb4187c598e5b4797607f5",
+  "marker_revision": "4434cdb3dc5cdc3a"
+}
