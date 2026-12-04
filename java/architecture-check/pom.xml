@@ -22,18 +22,19 @@
         <maven.build.cache.input.outside5>../mcp-support/target/classes</maven.build.cache.input.outside5>
         <maven.build.cache.input.outside6>../dashboard-model/target/classes</maven.build.cache.input.outside6>
         <maven.build.cache.input.outside7>../dashboard-api/target/classes</maven.build.cache.input.outside7>
-        <maven.build.cache.input.outside8>../dashboard/target/classes</maven.build.cache.input.outside8>
-        <maven.build.cache.input.outside9>../agent-dispatcher-model/target/classes</maven.build.cache.input.outside9>
-        <maven.build.cache.input.outside10>../agent-dispatcher-api/target/classes</maven.build.cache.input.outside10>
-        <maven.build.cache.input.outside11>../agent-dispatcher/target/classes</maven.build.cache.input.outside11>
-        <maven.build.cache.input.outside12>../autonomy-mcp/target/classes</maven.build.cache.input.outside12>
-        <maven.build.cache.input.outside13>../device-daemon/target/classes</maven.build.cache.input.outside13>
-        <maven.build.cache.input.outside14>../../mqtt-contract/target/classes</maven.build.cache.input.outside14>
-        <maven.build.cache.input.outside15>../../mqtt/target/classes</maven.build.cache.input.outside15>
-        <maven.build.cache.input.outside16>../../sms-model/target/classes</maven.build.cache.input.outside16>
-        <maven.build.cache.input.outside17>../../sms-api/target/classes</maven.build.cache.input.outside17>
-        <maven.build.cache.input.outside18>../../sms-client/target/classes</maven.build.cache.input.outside18>
-        <maven.build.cache.input.outside19>../../sms/target/classes</maven.build.cache.input.outside19>
+        <maven.build.cache.input.outside8>../dashboard-commandlists-impl/target/classes</maven.build.cache.input.outside8>
+        <maven.build.cache.input.outside9>../dashboard/target/classes</maven.build.cache.input.outside9>
+        <maven.build.cache.input.outside10>../agent-dispatcher-model/target/classes</maven.build.cache.input.outside10>
+        <maven.build.cache.input.outside11>../agent-dispatcher-api/target/classes</maven.build.cache.input.outside11>
+        <maven.build.cache.input.outside12>../agent-dispatcher/target/classes</maven.build.cache.input.outside12>
+        <maven.build.cache.input.outside13>../autonomy-mcp/target/classes</maven.build.cache.input.outside13>
+        <maven.build.cache.input.outside14>../device-daemon/target/classes</maven.build.cache.input.outside14>
+        <maven.build.cache.input.outside15>../../mqtt-contract/target/classes</maven.build.cache.input.outside15>
+        <maven.build.cache.input.outside16>../../mqtt/target/classes</maven.build.cache.input.outside16>
+        <maven.build.cache.input.outside17>../../sms-model/target/classes</maven.build.cache.input.outside17>
+        <maven.build.cache.input.outside18>../../sms-api/target/classes</maven.build.cache.input.outside18>
+        <maven.build.cache.input.outside19>../../sms-client/target/classes</maven.build.cache.input.outside19>
+        <maven.build.cache.input.outside20>../../sms/target/classes</maven.build.cache.input.outside20>
     </properties>
 
     <!-- Each judged module is a test dependency, so the reactor builds it first and its build-cache
@@ -109,6 +110,18 @@
         <dependency>
             <groupId>io.freedriver</groupId>
             <artifactId>dashboard-api</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+            <exclusions>
+                <exclusion>
+                    <groupId>*</groupId>
+                    <artifactId>*</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <dependency>
+            <groupId>io.freedriver</groupId>
+            <artifactId>dashboard-commandlists-impl</artifactId>
             <version>${project.version}</version>
             <scope>test</scope>
             <exclusions>

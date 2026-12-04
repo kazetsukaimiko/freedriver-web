@@ -29,6 +29,7 @@ COPY java/stereotypes/pom.xml java/stereotypes/pom.xml
 COPY java/mcp-support/pom.xml java/mcp-support/pom.xml
 COPY java/dashboard-model/pom.xml java/dashboard-model/pom.xml
 COPY java/dashboard-api/pom.xml java/dashboard-api/pom.xml
+COPY java/dashboard-commandlists-impl/pom.xml java/dashboard-commandlists-impl/pom.xml
 COPY java/dashboard/pom.xml java/dashboard/pom.xml
 COPY java/agent-dispatcher-model/pom.xml java/agent-dispatcher-model/pom.xml
 COPY java/agent-dispatcher-api/pom.xml java/agent-dispatcher-api/pom.xml
