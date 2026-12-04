@@ -51,8 +51,8 @@ ARTIFACT_RETENTION_DAYS = 90
 APPROVAL_UPLOAD_JOB = "approve"
 EVALUATION_UPLOAD_JOB = "upload"
 
-# Accounts kaze named on #896. Empty until that list exists.
-APPROVER_ALLOWLIST: tuple[str, ...] = ()
+# Accounts named on #896. The implementation author still cannot approve, including a rerun.
+APPROVER_ALLOWLIST: tuple[str, ...] = ("kazetsukaimiko", "lonewatt-product")
 
 RUNTIME_COMMANDS = (
     "resolve",
@@ -2344,8 +2344,8 @@ def self_test() -> None:
         _assert_workflows(failures)
     except GateInputError as exc:
         failures.append(str(exc))
-    if APPROVER_ALLOWLIST != ():
-        failures.append("allowlist drifted from the empty #896 list")
+    if APPROVER_ALLOWLIST != ("kazetsukaimiko", "lonewatt-product"):
+        failures.append("allowlist drifted from #896")
     claim = parse_dispatch("902", "d" * 64, "e" * 16)
     if claim.issue_number != 902:
         failures.append("dispatch parse")
