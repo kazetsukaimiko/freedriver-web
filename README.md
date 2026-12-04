@@ -169,7 +169,7 @@ Do not commit keys. Mail DNS (Proton) is owned by Sysadmin; leave it alone. `aut
 
 ## Main Merge ruleset recovery
 
-This section is the recovery for repository ruleset **Main Merge**, id `20889115`, when a repair pull request is blocked because a required grooming context is itself broken. The two contexts are `Groomed Issue` and `Acceptance Criteria Review`, named in [Groomed issue contract](#groomed-issue-contract). The settings owner is the only account that can change the ruleset. Sysadmin performs the steps below with that owner's admin token. `kazetsukaimiko` records a separate typed approval for each incident before any setting changes. The window relaxes the gate for every pull request, so the steps stay inside the approval and a 15-minute limit.
+This section is the recovery for repository ruleset **Main Merge**, id `20889115`, when a repair pull request is blocked because a required grooming context is itself broken. The two contexts are `Groomed Issue` and `Acceptance Criteria Review`, named in [Groomed issue contract](#groomed-issue-contract). Changing the ruleset needs the repository's Administration permission. Sysadmin performs every ruleset read and write below with an installation token of the `lonewatt-sysadmin` GitHub App, issued for this repository only. No personal token and no other role's token is used. `kazetsukaimiko` records a separate typed approval for each incident before any setting changes. The window relaxes the gate for every pull request, so the steps stay inside the approval and a 15-minute limit.
 
 A plain re-run, a repair that can pass the gate, and every other failed Action follow [Failed Actions](AGENTS.md#failed-actions). This recovery applies only when the repair pull request cannot pass one or both of those two grooming contexts because the context is broken. Recovery for any other required context waits on the owner widening this section.
 
@@ -183,7 +183,7 @@ Ask for that approval on a head that already contains `main` and whose remaining
 
 ### 2. Capture the baseline
 
-Sysadmin reads the ruleset with an admin token and saves the response on the incident issue before building either body. A token whose `bypass_actors` is null is the wrong token. Continue only when `bypass_actors` is an empty list. Stop on any other value, including null, and leave the ruleset as it is.
+Sysadmin reads the ruleset with that installation token and saves the response on the incident issue before building either body. A read whose `bypass_actors` is null was made without the Administration permission and is the wrong credential. Continue only when `bypass_actors` is an empty list. Stop on any other value, including null, and leave the ruleset as it is. A non-empty list is a bypass grant this procedure does not cover. Record the entry on the incident issue, change nothing, and report it to `kazetsukaimiko`.
 
 ```bash
 gh api -H "Accept: application/vnd.github+json" \
@@ -259,7 +259,7 @@ An unreadable ruleset, a null `bypass_actors`, or any other difference stops the
 
 ### 5. Merge the approved head
 
-Merge only the repair pull request, only at the approved SHA, and only while the read-back in step 4 still matches. `headRefOid` equals the approved SHA, `reviewDecision` is `APPROVED`, and every context still required on the temporary ruleset is green on that SHA.
+Merge only the repair pull request, only at the approved SHA, and only while the read-back in step 4 still matches. `headRefOid` equals the approved SHA, `reviewDecision` is `APPROVED`, and every context still required on the temporary ruleset is green on that SHA. The account that opened the repair pull request merges it, as [Who opens, who reviews, who merges](AGENTS.md#who-opens-who-reviews-who-merges) requires. Sysadmin's App changes the ruleset and does not merge.
 
 ```bash
 gh pr view REPAIR -R kazetsukaimiko/freedriver-web \
