@@ -42,7 +42,19 @@ When Deploy succeeds, `GET https://app.freedriver.io/api/build` returns the stam
 
 ## Failed Actions
 
-When GitHub Actions fails, debug and open the fix as a pull request under [Pull requests](#pull-requests). After that pull request merges, follow [Merge and deploy](#merge-and-deploy). That post-merge check is part of the obligation for this repo.
+When GitHub Actions fails, re-run the failed job. A failure that passes on a plain re-run, with no change to the repository, needs no issue and no pull request. A re-run of the same revision leaves production on the last successful Deploy.
+
+An open pull request that causes its own red check is fixed by its author, who pushes the fix to that pull request under its existing issue.
+
+A code repair no open pull request owns, such as a broken `main` or a failed Deploy, starts from one Project 8 issue. PM (`lonewatt-product`) files, grooms and signs that issue. The issue records the failed run, the cause and the minimum fix, and its acceptance criteria hold the acceptance test. The repair pull request closes exactly that issue.
+
+The issue is open in freedriver-web, on Project 8, in Status Todo, In progress or In review, and carries a fresh signed brief. Detail is the [Groomed issue contract](README.md#groomed-issue-contract). The repair follows the required council depth, CODEOWNERS, Security Review and CI. The repairer checks eligibility against that contract and passes the checks the ruleset requires on the day of the repair. When the ruleset requires `Groomed Issue` and `Acceptance Criteria Review`, both pass on ordinary evidence, including a matching `grooming-approval-v1` from `kazetsukaimiko` or `lonewatt-product`, recorded independently of the pull request author.
+
+Expedited grooming, decided on [#898](https://github.com/kazetsukaimiko/freedriver-web/issues/898), changes queue priority only. The repair issue and its pull request go ahead of other work in grooming and review. Code-owner review, Security Review and CI remain on the repair.
+
+Open the fix as a pull request under [Pull requests](#pull-requests). After that pull request merges, follow [Merge and deploy](#merge-and-deploy). That post-merge check is part of the obligation for this repo.
+
+When the failed Action is the gate itself and the repair cannot pass it, the repairer stops and hands the incident to Sysadmin's settings-recovery procedure in README.md. The repairer changes no ruleset, environment or secret.
 
 ## Engineering conventions
 
