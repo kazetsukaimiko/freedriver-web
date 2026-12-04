@@ -42,7 +42,7 @@ When Deploy succeeds, `GET https://app.freedriver.io/api/build` returns the stam
 
 ## Failed Actions
 
-When GitHub Actions fails, re-run the failed job. A failure that passes on a plain re-run, with no change to the repository, needs no issue and no pull request. A re-run of the same revision leaves production on the last successful Deploy.
+When GitHub Actions fails, re-run the failed job. A failure that passes on a plain re-run, with no change to the repository, needs no issue and no pull request. When the re-run is Deploy and it passes, follow [Confirm the running version](#confirm-the-running-version).
 
 An open pull request that causes its own red check is fixed by its author, who pushes the fix to that pull request under its existing issue.
 
