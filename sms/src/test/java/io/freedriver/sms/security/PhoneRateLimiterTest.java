@@ -1,6 +1,6 @@
 package io.freedriver.sms.security;
 
-import io.freedriver.ratelimit.MemoryHitWindow;
+import io.freedriver.ratelimit.testing.MemoryHitWindow;
 import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
