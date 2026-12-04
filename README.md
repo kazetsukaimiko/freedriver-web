@@ -268,7 +268,12 @@ gh pr merge REPAIR -R kazetsukaimiko/freedriver-web \
   --squash --match-head-commit APPROVED_SHA
 ```
 
-`--match-head-commit` refuses a head other than `APPROVED_SHA`. On that refusal, or if the head has moved since the approval, skip the merge. Restore and verify immediately (step 6), and wait for a new typed approval before another attempt. Record the approved SHA and, when a merge happens, the squash commit that landed on `main`.
+`--match-head-commit` refuses a head other than `APPROVED_SHA`. On that refusal, or if the head has moved since the approval, skip the merge. Restore and verify immediately (step 6), and wait for a new typed approval before another attempt. After a merge, one `gh pr view` records the head that was approved, the commit that landed, and the merge time. `headRefOid` must equal `APPROVED_SHA`.
+
+```bash
+gh pr view REPAIR -R kazetsukaimiko/freedriver-web \
+  --json headRefOid,mergeCommit,mergedAt
+```
 
 A push to the repair branch during the window is a new head. Leave auto-merge off on the repair for the whole window so a later push cannot merge itself when the remaining checks go green.
 
