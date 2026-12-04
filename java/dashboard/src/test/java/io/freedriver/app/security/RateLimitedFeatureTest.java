@@ -3,7 +3,7 @@ package io.freedriver.app.security;
 import io.freedriver.app.appliances.TestAppliancesConfig;
 import io.freedriver.dashboard.api.RateLimitBucket;
 import io.freedriver.dashboard.api.RateLimited;
-import io.freedriver.ratelimit.MemoryHitWindow;
+import io.freedriver.ratelimit.testing.MemoryHitWindow;
 import io.quarkus.security.runtime.QuarkusPrincipal;
 import io.quarkus.security.runtime.QuarkusSecurityIdentity;
 import jakarta.ws.rs.Priorities;

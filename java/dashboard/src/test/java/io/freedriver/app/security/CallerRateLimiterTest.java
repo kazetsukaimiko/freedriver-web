@@ -3,7 +3,7 @@ package io.freedriver.app.security;
 import io.freedriver.app.appliances.AppliancesConfig;
 import io.freedriver.app.appliances.TestAppliancesConfig;
 import io.freedriver.dashboard.api.RateLimitBucket;
-import io.freedriver.ratelimit.MemoryHitWindow;
+import io.freedriver.ratelimit.testing.MemoryHitWindow;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
