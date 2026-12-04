@@ -94,7 +94,7 @@ def skip_reason(
     gated = [
         review
         for review in reviews
-        if ACCEPTANCE_COMMENT_MARK not in (review.get("body") or "")
+        if not (review.get("body") or "").startswith(ACCEPTANCE_COMMENT_MARK)
     ]
     on_head = [review for review in gated if (review.get("commit_id") or "") == head_sha]
     if not on_head:
@@ -555,6 +555,16 @@ def _grooming_self_test(pr: dict, reviews: list[dict], sha: str, green: list[dic
         die("self-test: missing reviews still hold")
     if skip_reason(pr, merged, [{"commit_id": sha, "body": "Verdict: request-changes\n"}], sha) != "request-changes":
         die("self-test: request-changes still holds")
+    quoted = {
+        "commit_id": sha,
+        "body": (
+            "The diff quotes the acceptance publisher:\n"
+            "> Acceptance Criteria Review.\n\n"
+            "Verdict: request-changes\n"
+        ),
+    }
+    if skip_reason(pr, merged, [quoted], sha) != "request-changes":
+        die("self-test: a quoted acceptance mark dropped a request-changes review")
     if skip_reason(pr, merged, [{"commit_id": sha, "body": "> Security Review did not run.\n"}], sha) != "did-not-run":
         die("self-test: did-not-run still holds")
     acceptance = {
@@ -685,7 +695,10 @@ def _sweep_self_test(reviews: list[dict]) -> None:
     if "hold_for_live_head" not in inspect.getsource(cmd_run):
         die("self-test: workflow_run reread")
     sweep_source = inspect.getsource(cmd_sweep)
-    if "hold_for_live_head" not in sweep_source or "state=open" not in sweep_source:
+    plans_source = inspect.getsource(sweep_plans)
+    if "sweep_plans(" not in sweep_source or "state=open" not in sweep_source:
+        die("self-test: sweep reread and draft list")
+    if "hold_for_live_head" not in plans_source:
         die("self-test: sweep reread and draft list")
     if "paginate" not in sweep_source or "convert_ready" not in sweep_source or "_mark(" not in sweep_source:
         die("self-test: sweep converts the current head")
@@ -789,45 +802,54 @@ def cmd_sweep() -> None:
     token = require_env("GITHUB_TOKEN")
     repo = require_env("REPO")
     pulls = paginate(f"{GITHUB_API}/repos/{repo}/pulls?state=open&per_page=100", token)
-    for listed in pulls:
-        if not isinstance(listed, dict) or not listed.get("draft"):
+    listed: list[dict] = []
+    for item in pulls:
+        if not isinstance(item, dict) or not item.get("draft"):
             continue
-        number = listed.get("number")
-        listed_sha = ((listed.get("head") or {}).get("sha")) or ""
+        number = item.get("number")
+        sha = ((item.get("head") or {}).get("sha")) or ""
+        if not isinstance(number, int) or not sha:
+            continue
+        listed.append({"number": number, "sha": sha})
+    number_for_sha = {row["sha"]: row["number"] for row in listed}
+    reread: dict[int, dict] = {}
+
+    def read_pull(number: int) -> dict:
         live = http_json(f"{GITHUB_API}/repos/{repo}/pulls/{number}", token)
         if not isinstance(live, dict):
             die(f"unexpected pull payload for {number}")
-        live_sha = ((live.get("head") or {}).get("sha")) or ""
-        if live_sha != listed_sha:
-            print(json.dumps({"skip": "stale-head", "pr": number, "sha": live_sha, "listed": listed_sha}))
-            continue
+        return live
+
+    def again_of(number: int) -> dict:
+        live = read_pull(number)
+        reread[number] = live
+        return live
+
+    def bundle_of(sha: str) -> tuple[list[dict], list[dict], list[dict]]:
+        number = number_for_sha[sha]
         checks = paginate(
-            f"{GITHUB_API}/repos/{repo}/commits/{live_sha}/check-runs?per_page=100",
+            f"{GITHUB_API}/repos/{repo}/commits/{sha}/check-runs?per_page=100",
             token,
         )
         statuses = paginate(
-            f"{GITHUB_API}/repos/{repo}/commits/{live_sha}/statuses?per_page=100",
+            f"{GITHUB_API}/repos/{repo}/commits/{sha}/statuses?per_page=100",
             token,
         )
-        merged = merge_check_results(checks, statuses)
         reviews = paginate(f"{GITHUB_API}/repos/{repo}/pulls/{number}/reviews?per_page=100", token)
-        reason = skip_reason(live, merged, reviews, live_sha)
-        if reason:
-            print(json.dumps({"skip": reason, "pr": number, "sha": live_sha}))
+        return checks, statuses, reviews
+
+    for plan in sweep_plans(listed, read_pull, again_of, bundle_of):
+        if not plan.get("ready"):
+            print(json.dumps(plan))
             continue
-        again = http_json(f"{GITHUB_API}/repos/{repo}/pulls/{number}", token)
-        if not isinstance(again, dict):
-            die(f"unexpected pull payload for {number}")
-        again_reviews = paginate(f"{GITHUB_API}/repos/{repo}/pulls/{number}/reviews?per_page=100", token)
-        hold = hold_for_live_head(live_sha, again, merged, again_reviews)
-        if hold:
-            print(json.dumps({"skip": hold, "pr": number, "sha": live_sha}))
-            continue
-        convert_skip = convert_ready(str(again.get("node_id") or ""), token)
+        number = int(plan["pr"])
+        sha = str(plan["sha"])
+        live = reread.get(number) or read_pull(number)
+        convert_skip = convert_ready(str(live.get("node_id") or ""), token)
         if convert_skip:
-            print(json.dumps({"skip": convert_skip, "pr": number, "sha": live_sha}))
+            print(json.dumps({"skip": convert_skip, "pr": number, "sha": sha}))
             continue
-        _mark(repo, int(number), token, live_sha)
+        _mark(repo, number, token, sha)
 
 
 def main() -> None:
