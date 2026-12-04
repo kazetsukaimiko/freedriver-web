@@ -28,6 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import grok_review as review  # noqa: E402
+from groomed_issue_contract import STATUS_ACCEPTANCE_REVIEW, STATUS_GROOMED_ISSUE  # noqa: E402
 
 SHADOW_WORKFLOW = "Grok review shadow"
 SHADOW_WORKFLOW_PATH = ".github/workflows/grok-review-shadow.yml"
@@ -843,6 +844,8 @@ def run_self_tests() -> None:
         [
             {"context": ENGINEERING_CONTEXT, "state": "success"},
             {"context": SECURITY_CONTEXT, "state": "success"},
+            {"context": STATUS_GROOMED_ISSUE, "state": "success", "created_at": "2026-01-01T00:00:00Z"},
+            {"context": STATUS_ACCEPTANCE_REVIEW, "state": "success", "created_at": "2026-01-01T00:00:00Z"},
         ],
     )
     if passed.get("decision") != "would-ready" or passed["notice"]["pr_number"] != 883:
@@ -878,6 +881,8 @@ def run_self_tests() -> None:
         [
             {"context": ENGINEERING_CONTEXT, "state": "success"},
             {"context": SECURITY_CONTEXT, "state": "failure"},
+            {"context": STATUS_GROOMED_ISSUE, "state": "success", "created_at": "2026-01-01T00:00:00Z"},
+            {"context": STATUS_ACCEPTANCE_REVIEW, "state": "success", "created_at": "2026-01-01T00:00:00Z"},
         ],
     )
     if failed.get("decision") != "red:Security Review" or failed["notice"]["pr_author"] != "kazetsukaiyuni":
