@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """Mark a draft PR ready when the required checks are green, then set manual-review.
 
-Skip keep-draft, a non-default base, a missing or red required check, a Grok
-request-changes verdict on this head, or a did-not-run Grok review. It requests
-nobody: GitHub requests the code owners itself when the pull request is ready. It
-then sets the manual-review label in the same run with manual_review_label.py,
+The required list is the six build and review checks plus the shared
+Groomed Issue and Acceptance Criteria Review names. Those two count only
+from the latest exact-name commit status on the live head. A schedule
+reevaluates open drafts between publisher events. Skip keep-draft, a
+non-default base, a missing or red required check, a Grok request-changes
+verdict on this head, or a did-not-run Grok review. Acceptance Criteria
+Review comments stay out of that verdict. It requests nobody: GitHub
+requests the code owners itself when the pull request is ready. It then
+sets the manual-review label in the same run with manual_review_label.py,
 because an event caused by the workflow token starts no workflow (#558).
 """
 
@@ -15,9 +20,13 @@ import json
 import os
 import re
 import sys
-from pathlib import Path
 import urllib.error
 import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from groomed_issue_contract import STATUS_ACCEPTANCE_REVIEW, STATUS_GROOMED_ISSUE
 
 GITHUB_API = "https://api.github.com"
 KEEP_DRAFT = "keep-draft"
@@ -28,7 +37,18 @@ REQUIRED_CHECKS = (
     "commitlint",
     "Security Review",
     "Principled Engineering Review",
+    STATUS_GROOMED_ISSUE,
+    STATUS_ACCEPTANCE_REVIEW,
 )
+GROOMING_CONTEXTS = (
+    STATUS_GROOMED_ISSUE,
+    STATUS_ACCEPTANCE_REVIEW,
+)
+# Body mark shared with the acceptance publisher (#897). Readiness ignores
+# that COMMENT before it reads verdicts or missing-review markers.
+ACCEPTANCE_COMMENT_MARK = "> Acceptance Criteria Review."
+WORKFLOW_PATH = Path(__file__).resolve().parents[1] / "workflows" / "pr-ready-when-green.yml"
+READINESS_CRON = "7,17,27,37,47,57 * * * *"
 DID_NOT_RUN = (
     "Security Review did not run",
     "Principled Engineering Review did not run",
@@ -71,7 +91,12 @@ def skip_reason(
             return f"pending:{name}"
         if run.get("conclusion") != "success":
             return f"red:{name}"
-    on_head = [review for review in reviews if (review.get("commit_id") or "") == head_sha]
+    gated = [
+        review
+        for review in reviews
+        if ACCEPTANCE_COMMENT_MARK not in (review.get("body") or "")
+    ]
+    on_head = [review for review in gated if (review.get("commit_id") or "") == head_sha]
     if not on_head:
         return "missing-reviews"
     for review in on_head:
@@ -93,20 +118,44 @@ def status_as_check(status: dict) -> dict:
     return {"name": name, "status": "completed", "conclusion": "failure"}
 
 
+def latest_exact_status(statuses: list[dict], name: str) -> dict | None:
+    """Newest status whose context equals name. A `(next)` context stays separate."""
+    matches = [status for status in statuses if status.get("context") == name]
+    if not matches:
+        return None
+
+    def stamp(status: dict) -> str:
+        return str(status.get("updated_at") or status.get("created_at") or "")
+
+    if any(stamp(status) for status in matches):
+        return max(matches, key=stamp)
+    return matches[0]
+
+
 def merge_check_results(check_runs: list[dict], statuses: list[dict]) -> list[dict]:
-    """Check runs win. A commit status fills a context that has no check run."""
+    """Check runs win, except the two grooming contexts.
+
+    Groomed Issue and Acceptance Criteria Review come only from the latest
+    exact-name commit status. A same-name check run is ignored for those two.
+    Every other context still prefers its check run.
+    """
     by_name: dict[str, dict] = {}
     for run in check_runs:
         name = run.get("name")
-        if name:
-            by_name[str(name)] = run
+        if not name or str(name) in GROOMING_CONTEXTS:
+            continue
+        by_name[str(name)] = run
     filled: set[str] = set()
     for status in statuses:
         context = str(status.get("context") or "")
-        if not context or context in by_name or context in filled:
+        if not context or context in GROOMING_CONTEXTS or context in by_name or context in filled:
             continue
         filled.add(context)
         by_name[context] = status_as_check(status)
+    for name in GROOMING_CONTEXTS:
+        status = latest_exact_status(statuses, name)
+        if status is not None:
+            by_name[name] = status_as_check(status)
     return list(by_name.values())
 
 
@@ -123,16 +172,20 @@ def shadow_decision(
 
     The result is a log line. The caller does not mark the pull request ready.
     """
-    mapped = [run for run in checks if run.get("name") not in REVIEW_CHECKS]
+    mapped = [
+        run
+        for run in checks
+        if run.get("name") not in REVIEW_CHECKS and run.get("name") not in GROOMING_CONTEXTS
+    ]
     for context, production_name in SHADOW_STATUS_FOR.items():
-        state = None
-        for status in statuses:
-            if status.get("context") == context and status.get("state"):
-                state = str(status["state"])
-                break
-        if state is None:
+        status = latest_exact_status(statuses, context)
+        if status is None or not status.get("state"):
             continue
-        mapped.append(status_as_check({"context": production_name, "state": state}))
+        mapped.append(status_as_check({"context": production_name, "state": status.get("state")}))
+    for name in GROOMING_CONTEXTS:
+        status = latest_exact_status(statuses, name)
+        if status is not None:
+            mapped.append(status_as_check(status))
     reviews = [
         {"commit_id": head_sha, "body": engineering_text or ""},
         {"commit_id": head_sha, "body": security_text or ""},
@@ -141,6 +194,56 @@ def shadow_decision(
     if reason is None:
         return "would-ready"
     return reason
+
+
+def hold_for_live_head(
+    decided_sha: str,
+    live: dict,
+    checks: list[dict],
+    reviews: list[dict],
+) -> str | None:
+    """Reread the pull request. A moved head or a fresh skip leaves the draft."""
+    live_sha = ((live.get("head") or {}).get("sha")) or ""
+    if live_sha != decided_sha:
+        return "stale-head"
+    return skip_reason(live, checks, reviews, decided_sha)
+
+
+def sweep_plans(
+    listed: list[dict],
+    live_of,
+    again_of,
+    bundle_of,
+) -> list[dict]:
+    """Decide a schedule pass from listed drafts, a live reread, and one head's results.
+
+    listed items are ``{"number", "sha"}`` from the open-draft page. ``live_of``
+    and ``again_of`` reread that number. ``bundle_of(sha)`` returns checks,
+    statuses and reviews for that live head. A listed sha that is no longer
+    the head is stale and is not evaluated.
+    """
+    plans: list[dict] = []
+    for item in listed:
+        number = item["number"]
+        listed_sha = item["sha"]
+        live = live_of(number)
+        live_sha = ((live.get("head") or {}).get("sha")) or ""
+        if live_sha != listed_sha:
+            plans.append({"pr": number, "skip": "stale-head", "sha": live_sha})
+            continue
+        checks, statuses, reviews = bundle_of(live_sha)
+        merged = merge_check_results(checks, statuses)
+        reason = skip_reason(live, merged, reviews, live_sha)
+        if reason:
+            plans.append({"pr": number, "skip": reason, "sha": live_sha})
+            continue
+        again = again_of(number)
+        hold = hold_for_live_head(live_sha, again, merged, reviews)
+        if hold:
+            plans.append({"pr": number, "skip": hold, "sha": live_sha})
+            continue
+        plans.append({"pr": number, "ready": True, "sha": live_sha})
+    return plans
 
 
 def die(message: str, code: int = 1) -> None:
@@ -230,12 +333,23 @@ def cmd_self_test() -> None:
         die("self-test: keep-draft")
     if skip_reason({**pr, "base": {"ref": "yuni/37-metrics-model"}}, green, reviews, sha) != "stacked":
         die("self-test: stacked")
-    if skip_reason(pr, green[:-1], reviews, sha) != "missing:Principled Engineering Review":
+    without_engineering = [
+        run for run in green if run["name"] != "Principled Engineering Review"
+    ]
+    if skip_reason(pr, without_engineering, reviews, sha) != "missing:Principled Engineering Review":
         die("self-test: missing check")
-    pending = green[:-1] + [{"name": "Principled Engineering Review", "status": "in_progress", "conclusion": None}]
+    pending = [
+        run
+        for run in green
+        if run["name"] != "Principled Engineering Review"
+    ] + [{"name": "Principled Engineering Review", "status": "in_progress", "conclusion": None}]
     if skip_reason(pr, pending, reviews, sha) != "pending:Principled Engineering Review":
         die("self-test: pending check")
-    red = green[:-1] + [{"name": "Principled Engineering Review", "status": "completed", "conclusion": "failure"}]
+    red = [
+        run
+        for run in green
+        if run["name"] != "Principled Engineering Review"
+    ] + [{"name": "Principled Engineering Review", "status": "completed", "conclusion": "failure"}]
     if skip_reason(pr, red, reviews, sha) != "red:Principled Engineering Review":
         die("self-test: red check")
     if skip_reason(pr, green, [], sha) != "missing-reviews":
@@ -274,29 +388,35 @@ def cmd_self_test() -> None:
     run_source = inspect.getsource(cmd_run)
     if "requested_reviewers" in run_source or "REVIEWER" in globals():
         die("self-test: pr-ready-when-green requests nobody")
-    if "sync_label(repo, number, token" not in run_source:
+    mark_source = inspect.getsource(_mark)
+    if "_mark(repo, number, token, sha)" not in run_source or "sync_label(repo, number, token" not in mark_source:
         die("self-test: pr-ready-when-green sets manual-review in the same run")
+    grooming_rows = [
+        {"context": name, "state": "success", "created_at": "2026-12-01T00:00:00Z"}
+        for name in GROOMING_CONTEXTS
+    ]
     status_only = merge_check_results(
-        [run for run in green if run["name"] != "Security Review"],
-        [{"context": "Security Review", "state": "success"}],
+        [run for run in green if run["name"] != "Security Review" and run["name"] not in GROOMING_CONTEXTS],
+        [{"context": "Security Review", "state": "success"}, *grooming_rows],
     )
     if skip_reason(pr, status_only, reviews, sha) is not None:
         die("self-test: status-only Security Review")
     pending_status = merge_check_results(
-        [run for run in green if run["name"] != "Security Review"],
-        [{"context": "Security Review", "state": "pending"}],
+        [run for run in green if run["name"] != "Security Review" and run["name"] not in GROOMING_CONTEXTS],
+        [{"context": "Security Review", "state": "pending"}, *grooming_rows],
     )
     if skip_reason(pr, pending_status, reviews, sha) != "pending:Security Review":
         die("self-test: pending status")
     shadow_gap = merge_check_results(
-        [run for run in green if run["name"] != "Security Review"],
-        [{"context": "Security Review (next)", "state": "success"}],
+        [run for run in green if run["name"] != "Security Review" and run["name"] not in GROOMING_CONTEXTS],
+        [{"context": "Security Review (next)", "state": "success"}, *grooming_rows],
     )
     if skip_reason(pr, shadow_gap, reviews, sha) != "missing:Security Review":
         die("self-test: shadow status must leave the production check missing")
     shadow_statuses = [
         {"context": "Principled Engineering Review (next)", "state": "success"},
         {"context": "Security Review (next)", "state": "success"},
+        *grooming_rows,
     ]
     other_checks = [run for run in green if run["name"] not in REVIEW_CHECKS]
     if shadow_decision(
@@ -314,6 +434,7 @@ def cmd_self_test() -> None:
         statuses=[
             {"context": "Principled Engineering Review (next)", "state": "success"},
             {"context": "Security Review (next)", "state": "failure"},
+            *grooming_rows,
         ],
         head_sha=sha,
         engineering_text="approve-as-is\n",
@@ -331,7 +452,248 @@ def cmd_self_test() -> None:
         die("self-test: shadow dry-run missing verdict")
     if "shadow_decision" in run_source:
         die("self-test: production ready path ignores the shadow decision")
+    _grooming_self_test(pr, reviews, sha, green)
+    _sweep_self_test(reviews)
     print("self-test OK")
+
+
+def _six_checks(green: list[dict]) -> list[dict]:
+    return [run for run in green if run["name"] not in GROOMING_CONTEXTS]
+
+
+def _grooming_self_test(pr: dict, reviews: list[dict], sha: str, green: list[dict]) -> None:
+    if REQUIRED_CHECKS[:6] != (
+        "test",
+        "webui",
+        "prod-image",
+        "commitlint",
+        "Security Review",
+        "Principled Engineering Review",
+    ):
+        die("self-test: the six checks changed")
+    if REQUIRED_CHECKS[6:] != GROOMING_CONTEXTS:
+        die("self-test: grooming contexts are not the shared names")
+    if GROOMING_CONTEXTS != (STATUS_GROOMED_ISSUE, STATUS_ACCEPTANCE_REVIEW):
+        die("self-test: contract names")
+    base = _six_checks(green)
+    for target in GROOMING_CONTEXTS:
+        others = [name for name in GROOMING_CONTEXTS if name != target]
+
+        def rows(
+            state: str | None,
+            at: str = "2026-12-02T00:00:00Z",
+            extra: list[dict] | None = None,
+            _others: list[str] = others,
+            _target: str = target,
+        ) -> list[dict]:
+            built = [
+                {"context": name, "state": "success", "created_at": "2026-12-02T00:00:00Z"}
+                for name in _others
+            ]
+            if state is not None:
+                built.append({"context": _target, "state": state, "created_at": at})
+            if extra:
+                built.extend(extra)
+            return built
+
+        def expect(
+            statuses: list[dict],
+            reason: str | None,
+            label: str,
+            runs: list[dict] | None = None,
+            _target: str = target,
+        ) -> None:
+            merged = merge_check_results(base if runs is None else runs, statuses)
+            got = skip_reason(pr, merged, reviews, sha)
+            if got != reason:
+                die(f"self-test: {label} for {_target}: {got}")
+
+        expect(rows(None), f"missing:{target}", "missing")
+        expect(rows("pending"), f"pending:{target}", "pending")
+        expect(rows("failure"), f"red:{target}", "failed")
+        expect(rows("error"), f"red:{target}", "errored")
+        expect(rows("success"), None, "status-only success")
+        supplied = base + [{"name": target, "status": "completed", "conclusion": "success"}]
+        expect(rows(None), f"missing:{target}", "check run ignored", supplied)
+        expect(rows("pending"), f"pending:{target}", "pending overrides check run", supplied)
+        expect(rows("failure"), f"red:{target}", "failure overrides check run", supplied)
+        expect(rows("error"), f"red:{target}", "error overrides check run", supplied)
+        expect(
+            rows(
+                "failure",
+                "2026-12-03T00:00:00Z",
+                [{"context": target, "state": "success", "created_at": "2026-12-01T00:00:00Z"}],
+            ),
+            f"red:{target}",
+            "newer failure",
+        )
+        expect(
+            [
+                {"context": target, "state": "success", "created_at": "2026-12-01T00:00:00Z"},
+                *rows("failure", "2026-12-03T00:00:00Z"),
+            ],
+            f"red:{target}",
+            "older success listed first",
+        )
+        expect(
+            rows(None, extra=[{"context": f"{target} (next)", "state": "success", "created_at": "2026-12-04T00:00:00Z"}]),
+            f"missing:{target}",
+            "shadow context",
+        )
+    both = [
+        {"context": name, "state": "success", "created_at": "2026-12-02T00:00:00Z"}
+        for name in GROOMING_CONTEXTS
+    ]
+    merged = merge_check_results(base, both)
+    if skip_reason(pr, merged, reviews, sha) is not None:
+        die("self-test: both grooming statuses leave the existing gates")
+    if skip_reason({**pr, "labels": [{"name": KEEP_DRAFT}]}, merged, reviews, sha) != "keep-draft":
+        die("self-test: keep-draft still holds")
+    if skip_reason({**pr, "base": {"ref": "yuni/37-metrics-model"}}, merged, reviews, sha) != "stacked":
+        die("self-test: stacked still holds")
+    if skip_reason(pr, merged, [], sha) != "missing-reviews":
+        die("self-test: missing reviews still hold")
+    if skip_reason(pr, merged, [{"commit_id": sha, "body": "Verdict: request-changes\n"}], sha) != "request-changes":
+        die("self-test: request-changes still holds")
+    if skip_reason(pr, merged, [{"commit_id": sha, "body": "> Security Review did not run.\n"}], sha) != "did-not-run":
+        die("self-test: did-not-run still holds")
+    acceptance = {
+        "commit_id": sha,
+        "body": (
+            "> Acceptance Criteria Review.\n\n"
+            "Verdict: request-changes\n"
+            "Security Review did not run.\n"
+        ),
+    }
+    if skip_reason(pr, merged, [*reviews, acceptance], sha) is not None:
+        die("self-test: acceptance comment changed an otherwise-ready head")
+    if skip_reason(pr, merged, [acceptance], sha) != "missing-reviews":
+        die("self-test: acceptance comment stood in for the engineering review")
+    release = {
+        "draft": False,
+        "title": "chore(release): release 1.2.3",
+        "labels": [],
+        "base": {"ref": "main"},
+        "head": {"ref": "release-please--branches--main"},
+    }
+    if skip_reason(release, green, reviews, sha) != "not-draft":
+        die("self-test: a ready release pull request is not-draft")
+    draft_release = {**pr, "title": release["title"], "head": release["head"]}
+    bare = merge_check_results(base, [])
+    if skip_reason(draft_release, bare, reviews, sha) != f"missing:{STATUS_GROOMED_ISSUE}":
+        die("self-test: a draft release pull request follows the grooming statuses")
+    for fn in (skip_reason, merge_check_results, cmd_run, cmd_sweep, sweep_plans):
+        text = inspect.getsource(fn)
+        if "release-please" in text or "dependabot" in text:
+            die(f"self-test: {fn.__name__} carries an exemption")
+
+
+def _pull(number: int, sha: str, **extra: object) -> dict:
+    pull = {
+        "number": number,
+        "draft": True,
+        "labels": [],
+        "base": {"ref": "main"},
+        "head": {"sha": sha},
+        "node_id": f"PR_{number}",
+    }
+    pull.update(extra)
+    return pull
+
+
+def _sweep_self_test(reviews: list[dict]) -> None:
+    checks = [
+        {"name": name, "status": "completed", "conclusion": "success"}
+        for name in REQUIRED_CHECKS
+        if name not in GROOMING_CONTEXTS
+    ]
+    both = [
+        {"context": name, "state": "success", "created_at": "2026-12-02T00:00:00Z"}
+        for name in GROOMING_CONTEXTS
+    ]
+    groomed_only = [
+        {"context": STATUS_GROOMED_ISSUE, "state": "success", "created_at": "2026-12-02T00:00:00Z"}
+    ]
+
+    def reviews_for(head: str) -> list[dict]:
+        return [{**review, "commit_id": head} for review in reviews]
+
+    def bundle(head: str) -> tuple[list[dict], list[dict], list[dict]]:
+        if head == "aaa":
+            return checks, both, reviews_for(head)
+        if head == "bbb":
+            return checks, groomed_only, reviews_for(head)
+        if head == "old-green":
+            die("self-test: sweep evaluated a replaced head")
+        raise AssertionError(head)
+
+    plans = sweep_plans(
+        [{"number": 11, "sha": "aaa"}, {"number": 12, "sha": "bbb"}],
+        lambda number: _pull(number, "aaa" if number == 11 else "bbb"),
+        lambda number: _pull(number, "aaa" if number == 11 else "bbb"),
+        bundle,
+    )
+    if plans[0].get("ready") is not True or plans[0]["sha"] != "aaa":
+        die(f"self-test: late acceptance sweep {plans[0]}")
+    if plans[1].get("skip") != f"missing:{STATUS_ACCEPTANCE_REVIEW}":
+        die(f"self-test: second draft outcome {plans[1]}")
+    stale = sweep_plans(
+        [{"number": 13, "sha": "old-green"}],
+        lambda number: _pull(number, "new-head"),
+        lambda number: _pull(number, "new-head"),
+        bundle,
+    )
+    if stale[0].get("skip") != "stale-head" or stale[0]["sha"] != "new-head":
+        die(f"self-test: changed head {stale}")
+    calls = {"n": 0}
+
+    def restored(head: str) -> tuple[list[dict], list[dict], list[dict]]:
+        calls["n"] += 1
+        rows: list[dict] = []
+        for name in GROOMING_CONTEXTS:
+            rows.append({"context": name, "state": "failure", "created_at": "2026-12-01T00:00:00Z"})
+            rows.append({"context": name, "state": "success", "created_at": "2026-12-03T00:00:00Z"})
+        return checks, rows, reviews_for(head)
+
+    recovered = sweep_plans(
+        [{"number": 15, "sha": "same"}],
+        lambda number: _pull(number, "same"),
+        lambda number: _pull(number, "same"),
+        restored,
+    )
+    if recovered[0].get("ready") is not True or calls["n"] != 1:
+        die(f"self-test: same-head recovery {recovered}")
+    moved = sweep_plans(
+        [{"number": 14, "sha": "same"}],
+        lambda number: _pull(number, "same"),
+        lambda number: _pull(number, "moved"),
+        lambda head: (checks, both, reviews_for(head)),
+    )
+    if moved[0].get("skip") != "stale-head":
+        die(f"self-test: reread saw a new head {moved}")
+    workflow = WORKFLOW_PATH.read_text(encoding="utf-8")
+    if "schedule:" not in workflow or READINESS_CRON not in workflow:
+        die("self-test: readiness schedule")
+    if "workflow_run:" not in workflow:
+        die("self-test: workflow_run entry")
+    for name in ("CI", "Commitlint", "Grok review"):
+        if name not in workflow:
+            die(f"self-test: workflow_run lost {name}")
+    for permission in ("actions: read", "contents: read", "pull-requests: write"):
+        if permission not in workflow:
+            die(f"self-test: missing permission {permission}")
+    if "hold_for_live_head" not in inspect.getsource(cmd_run):
+        die("self-test: workflow_run reread")
+    sweep_source = inspect.getsource(cmd_sweep)
+    if "hold_for_live_head" not in sweep_source or "state=open" not in sweep_source:
+        die("self-test: sweep reread and draft list")
+    if "paginate" not in sweep_source or "convert_ready" not in sweep_source or "_mark(" not in sweep_source:
+        die("self-test: sweep converts the current head")
+    if "sync_label(repo, number, token" not in inspect.getsource(_mark):
+        die("self-test: sweep sets manual-review in the same run")
+    main_source = inspect.getsource(main)
+    if "EVENT_NAME" not in main_source or "schedule" not in main_source:
+        die("self-test: scheduled entry point")
 
 
 def find_pr(repo: str, sha: str, token: str) -> dict | None:
@@ -401,20 +763,79 @@ def cmd_run() -> None:
     if reason:
         print(json.dumps({"skip": reason, "pr": number, "sha": sha}))
         return
-    convert_skip = convert_ready(pr["node_id"], token)
+    live = http_json(f"{GITHUB_API}/repos/{repo}/pulls/{number}", token)
+    if not isinstance(live, dict):
+        die(f"unexpected pull payload for {number}")
+    hold = hold_for_live_head(sha, live, checks, reviews)
+    if hold:
+        print(json.dumps({"skip": hold, "pr": number, "sha": sha}))
+        return
+    convert_skip = convert_ready(str(live.get("node_id") or pr["node_id"]), token)
     if convert_skip:
         print(json.dumps({"skip": convert_skip, "pr": number, "sha": sha}))
         return
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    _mark(repo, number, token, sha)
+
+
+def _mark(repo: str, number: int, token: str, sha: str) -> None:
     from manual_review_label import sync_label
 
     label = sync_label(repo, number, token, settle_tries=5)
     print(json.dumps({"ready": True, "pr": number, "sha": sha, "manual_review": label["label"]}))
 
 
+def cmd_sweep() -> None:
+    """Reevaluate every open draft from its live head, then reread before converting."""
+    token = require_env("GITHUB_TOKEN")
+    repo = require_env("REPO")
+    pulls = paginate(f"{GITHUB_API}/repos/{repo}/pulls?state=open&per_page=100", token)
+    for listed in pulls:
+        if not isinstance(listed, dict) or not listed.get("draft"):
+            continue
+        number = listed.get("number")
+        listed_sha = ((listed.get("head") or {}).get("sha")) or ""
+        live = http_json(f"{GITHUB_API}/repos/{repo}/pulls/{number}", token)
+        if not isinstance(live, dict):
+            die(f"unexpected pull payload for {number}")
+        live_sha = ((live.get("head") or {}).get("sha")) or ""
+        if live_sha != listed_sha:
+            print(json.dumps({"skip": "stale-head", "pr": number, "sha": live_sha, "listed": listed_sha}))
+            continue
+        checks = paginate(
+            f"{GITHUB_API}/repos/{repo}/commits/{live_sha}/check-runs?per_page=100",
+            token,
+        )
+        statuses = paginate(
+            f"{GITHUB_API}/repos/{repo}/commits/{live_sha}/statuses?per_page=100",
+            token,
+        )
+        merged = merge_check_results(checks, statuses)
+        reviews = paginate(f"{GITHUB_API}/repos/{repo}/pulls/{number}/reviews?per_page=100", token)
+        reason = skip_reason(live, merged, reviews, live_sha)
+        if reason:
+            print(json.dumps({"skip": reason, "pr": number, "sha": live_sha}))
+            continue
+        again = http_json(f"{GITHUB_API}/repos/{repo}/pulls/{number}", token)
+        if not isinstance(again, dict):
+            die(f"unexpected pull payload for {number}")
+        again_reviews = paginate(f"{GITHUB_API}/repos/{repo}/pulls/{number}/reviews?per_page=100", token)
+        hold = hold_for_live_head(live_sha, again, merged, again_reviews)
+        if hold:
+            print(json.dumps({"skip": hold, "pr": number, "sha": live_sha}))
+            continue
+        convert_skip = convert_ready(str(again.get("node_id") or ""), token)
+        if convert_skip:
+            print(json.dumps({"skip": convert_skip, "pr": number, "sha": live_sha}))
+            continue
+        _mark(repo, int(number), token, live_sha)
+
+
 def main() -> None:
     if "--self-test" in sys.argv:
         cmd_self_test()
+        return
+    if os.environ.get("EVENT_NAME", "").strip() == "schedule":
+        cmd_sweep()
         return
     cmd_run()
 
