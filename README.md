@@ -166,3 +166,151 @@ Required repository secrets:
 Pull requests also get an advisory Grok (xAI) review (`.github/workflows/grok-review.yml`). **Do not invent keys.** The grok-review environment already has `XAI_API_KEY`. A second workflow, `.github/workflows/grok-review-shadow.yml`, starts when CI is requested and publishes `Principled Engineering Review (next)` and `Security Review (next)` on the reviewed head. The required contexts stay on `grok-review.yml`. The shadow consumer logs the draft decision and the notice it would send, and the pull request stays at the readiness the production checks decide. A head with no review run, including a release pull request, gets a fresh CI run when the pull request is closed and reopened, and that requested run starts the shadow review. Re-running the existing CI jobs leaves the requested event unsent. [#614](https://github.com/kazetsukaimiko/freedriver-web/issues/614) also needs repository secrets `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`, and repository variables `REVIEW_MODEL_GROK`, `REVIEW_MODEL_CLAUDE`, and `REVIEW_MODEL_GPT`. Optional Actions variable `XAI_MODEL` (default `grok-4`) remains until [#617](https://github.com/kazetsukaimiko/freedriver-web/issues/617) reads the `REVIEW_MODEL_*` names. The system prompt is kaze’s lock from [#64](https://github.com/kazetsukaimiko/freedriver-web/issues/64), copied verbatim into `.github/grok-review-prompt.md`. The job checks out the PR head and sends full touched files plus one-level-out neighbors; it is not a hunk-only marketplace action. Comments only: the job does not fail on findings, is not a merge gate, and does not count as the required human review.
 
 Do not commit keys. Mail DNS (Proton) is owned by Sysadmin; leave it alone. `auth.freedriver.io`, `grafana.freedriver.io`, and `mqtt.freedriver.io` A records are also Sysadmin.
+
+## Main Merge ruleset recovery
+
+This section is the recovery for repository ruleset **Main Merge**, id `20889115`, when a repair pull request is blocked because a required grooming context is itself broken. The two contexts are `Groomed Issue` and `Acceptance Criteria Review`, named in [Groomed issue contract](#groomed-issue-contract). Changing the ruleset needs the repository's Administration permission. Sysadmin performs every ruleset read and write below with an installation token of the `lonewatt-sysadmin` GitHub App, issued for this repository only. No personal token and no other role's token is used. `kazetsukaimiko` records a separate typed approval for each incident before any setting changes. The window relaxes the gate for every pull request, so the steps stay inside the approval and a 15-minute limit.
+
+A plain re-run, a repair that can pass the gate, and every other failed Action follow [Failed Actions](AGENTS.md#failed-actions). This recovery applies only when the repair pull request cannot pass one or both of those two grooming contexts because the context is broken. Recovery for any other required context waits on the owner widening this section.
+
+The update API replaces the rules array. Each change and the restore send a body built from the admin read taken in the capture step: `name`, `target`, `enforcement`, `bypass_actors`, `conditions`, and the full `rules` array (deletion, non_fast_forward, pull_request with its parameters, and required_status_checks with `strict_required_status_checks_policy` and each context's `integration_id`). The temporary body matches that restore body. The only difference is that the approved failing contexts are omitted from `required_status_checks`. `bypass_actors` stays `[]`. The pull request rule (code-owner review and stale-review dismissal), the deletion rule, and the non-fast-forward rule stay as captured. The repair pull request still needs every remaining required check and its code-owner review.
+
+### 1. Typed approval
+
+On the incident issue, before any ruleset read is acted on and before any setting change, `kazetsukaimiko` writes the approval in a comment. The comment names the repair pull request, its exact head SHA (40 lowercase hex), the failing context or contexts (each one of `Groomed Issue` and `Acceptance Criteria Review`), and the expiry time as an absolute UTC timestamp. One incident, one approval. A later head, a different pull request, or a different context needs a new comment.
+
+Ask for that approval on a head that already contains `main` and whose remaining required checks and code-owner review are already green. Required checks are strict, and a fresh run outlasts the 15-minute window. The approval still names whatever head `kazetsukaimiko` writes down; a later push is a new head under step 5.
+
+### 2. Capture the baseline
+
+Sysadmin reads the ruleset with that installation token and saves the response on the incident issue before building either body. A read whose `bypass_actors` is null was made without the Administration permission and is the wrong credential. Continue only when `bypass_actors` is an empty list. Stop on any other value, including null, and leave the ruleset as it is. A non-empty list is a bypass grant this procedure does not cover. Record the entry on the incident issue, change nothing, and report it to `kazetsukaimiko`.
+
+```bash
+gh api -H "Accept: application/vnd.github+json" \
+  -H "X-GitHub-Api-Version: 2022-11-28" \
+  /repos/kazetsukaimiko/freedriver-web/rulesets/20889115 > baseline.json
+jq -e '.bypass_actors == []' baseline.json
+jq '{name, target, enforcement, bypass_actors, conditions, rules}' baseline.json > restore.json
+```
+
+`restore.json` is the restore body. Save it on the incident issue before the protection change. Build the temporary body from `restore.json` and from the contexts named in the approval, stored as a JSON array in `DROP` (one or both of the two grooming names, each present on the captured checks list):
+
+```bash
+jq -e --argjson drop "$DROP" '
+  ($drop | length) >= 1
+  and ($drop | all(. == "Groomed Issue" or . == "Acceptance Criteria Review"))
+  and ([.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context] as $have
+    | $drop | all(. as $c | $have | index($c) != null))
+' restore.json
+jq --argjson drop "$DROP" '
+  .rules |= map(
+    if .type == "required_status_checks" then
+      .parameters.required_status_checks |= map(select(.context as $c | $drop | index($c) | not))
+    else . end)
+' restore.json > change.json
+```
+
+Compare `change.json` to `restore.json`. The diff is only the omission of the approved contexts. Any other difference stops the procedure before the PUT.
+
+### 3. Freeze merges and pause auto-merge
+
+Before the PUT, comment on the incident issue that a manual merge freeze is in force: only the approved repair pull request may merge until the ruleset is restored and this comment says the freeze has ended. Mention every account that merges: the author of each open pull request, `lonewatt-techops`, and the owner of the Release pull request. Merging the Release pull request starts [Deploy](#deploy).
+
+Record every open pull request's auto-merge state and method, including the repair:
+
+```bash
+gh pr list -R kazetsukaimiko/freedriver-web --state open --limit 200 \
+  --json number,author,autoMergeRequest,headRefOid,title,url > open-prs.json
+```
+
+Save `open-prs.json` on the incident issue. `autoMergeRequest` null means auto-merge is off. A non-null value holds `mergeMethod`. Turn auto-merge off on every open pull request where it is on, the repair included:
+
+```bash
+jq -r '.[] | select(.autoMergeRequest != null) | .number' open-prs.json \
+  | while read -r n; do gh pr merge -R kazetsukaimiko/freedriver-web "$n" --disable-auto; done
+```
+
+Immediately before the PUT, list open pull requests again, including any opened since the first list. Disable auto-merge on any that still have it, and repeat until one list shows `autoMergeRequest` null on every open pull request. That list is the one that stands at the change.
+
+### 4. Change the ruleset and read it back
+
+The 15-minute timer starts when this PUT succeeds. Record `updated_at` from the fresh read-back below as the change time. The deadline is the earliest of that time plus 15 minutes, the approval's expiry, and the moment the repair merge completes. An approval whose expiry is later than 15 minutes after the change still ends at 15 minutes.
+
+```bash
+gh api --method PUT -H "Accept: application/vnd.github+json" \
+  -H "X-GitHub-Api-Version: 2022-11-28" \
+  /repos/kazetsukaimiko/freedriver-web/rulesets/20889115 \
+  --input change.json
+gh api -H "Accept: application/vnd.github+json" \
+  -H "X-GitHub-Api-Version: 2022-11-28" \
+  /repos/kazetsukaimiko/freedriver-web/rulesets/20889115 > readback.json
+```
+
+The read-back is admin-visible (`bypass_actors` is an empty list, the same rule as the capture) and matches `change.json` on `name`, `target`, `enforcement`, `bypass_actors`, `conditions`, and `rules`:
+
+```bash
+jq -e --slurpfile want change.json '
+  def core: {name, target, enforcement, bypass_actors, conditions, rules};
+  (.bypass_actors == []) and (core == ($want[0] | core))
+' readback.json
+```
+
+An unreadable ruleset, a null `bypass_actors`, or any other difference stops the merge. PUT `restore.json` with the same request shape, then verify with the restore check in step 6 before any further attempt.
+
+### 5. Merge the approved head
+
+Merge only the repair pull request, only at the approved SHA, and only while the read-back in step 4 still matches. `headRefOid` equals the approved SHA, `reviewDecision` is `APPROVED`, and every context still required on the temporary ruleset is green on that SHA. The account that opened the repair pull request merges it, as [Who opens, who reviews, who merges](AGENTS.md#who-opens-who-reviews-who-merges) requires. Sysadmin's App changes the ruleset and does not merge.
+
+```bash
+gh pr view REPAIR -R kazetsukaimiko/freedriver-web \
+  --json headRefOid,reviewDecision,statusCheckRollup
+gh pr merge REPAIR -R kazetsukaimiko/freedriver-web \
+  --squash --match-head-commit APPROVED_SHA
+```
+
+`--match-head-commit` refuses a head other than `APPROVED_SHA`. On that refusal, or if the head has moved since the approval, skip the merge. Restore and verify immediately (step 6), and wait for a new typed approval before another attempt. After a merge, one `gh pr view` records the head that was approved, the commit that landed, and the merge time. `headRefOid` must equal `APPROVED_SHA`.
+
+```bash
+gh pr view REPAIR -R kazetsukaimiko/freedriver-web \
+  --json headRefOid,mergeCommit,mergedAt
+```
+
+A push to the repair branch during the window is a new head. Leave auto-merge off on the repair for the whole window so a later push cannot merge itself when the remaining checks go green.
+
+### 6. Restore and verify
+
+Restore at the earliest of the repair merge, the approval expiry, or 15 minutes after the change time, including when the repair is still open. PUT the saved `restore.json`:
+
+```bash
+gh api --method PUT -H "Accept: application/vnd.github+json" \
+  -H "X-GitHub-Api-Version: 2022-11-28" \
+  /repos/kazetsukaimiko/freedriver-web/rulesets/20889115 \
+  --input restore.json
+gh api -H "Accept: application/vnd.github+json" \
+  -H "X-GitHub-Api-Version: 2022-11-28" \
+  /repos/kazetsukaimiko/freedriver-web/rulesets/20889115 > restored.json
+jq -e --slurpfile base baseline.json '
+  def core: {name, target, enforcement, bypass_actors, conditions, rules};
+  (.bypass_actors == []) and (core == ($base[0] | core))
+' restored.json
+```
+
+The freeze and the auto-merge pause stay until that check succeeds. A failed or unreadable read is another restore from the same `restore.json` and another fresh GET. The pause stays through that retry.
+
+After the check succeeds, list commits on `main` since the change time and record each SHA on the incident issue:
+
+```bash
+gh api -H "Accept: application/vnd.github+json" \
+  "/repos/kazetsukaimiko/freedriver-web/commits?sha=main&since=CHANGE_TIME" \
+  --paginate --jq '.[] | {sha, message: .commit.message, date: .commit.committer.date}'
+```
+
+The approved repair squash is the expected merge. Investigate every other SHA. When one is the Release pull request, check whether Deploy started and record the runs plus the live build stamp:
+
+```bash
+gh run list -R kazetsukaimiko/freedriver-web --workflow Deploy \
+  --created ">=CHANGE_TIME" --json databaseId,headSha,status,conclusion,event,url
+curl -fsS https://app.freedriver.io/api/build
+```
+
+Reconcile auto-merge from the saved `open-prs.json`. For each pull request that is still open and had `autoMergeRequest` set, turn auto-merge back on with the recorded `mergeMethod`. A pull request that merged or closed during the window stays as it is. Then comment on the incident issue that the freeze has ended, mentioning the same accounts as the freeze comment.
