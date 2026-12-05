@@ -364,6 +364,7 @@ jobs:
           python3 .github/scripts/manual_review_label.py --self-test
           python3 .github/scripts/vale_changed_lines.py --self-test
           python3 .github/scripts/groomed_issue_contract.py --self-test
+          python3 .github/scripts/groomed_issue_gate.py --self-test
           if grep -F "conclusion != 'success'" .github/workflows/ci-notify-openbot.yml; then
             echo "ci-notify-openbot must POST on success and failure"
             exit 1
