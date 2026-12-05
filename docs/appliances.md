@@ -18,6 +18,10 @@ CORS allowlist: `https://app.freedriver.io` (dev adds localhost origins).
 | --- | --- | --- | --- |
 | GET | `/api/appliances` | — | 200 `{ "instances": [ ... ], "csrfToken": "..." }` |
 | POST | `/api/appliances/{instanceId}/{applianceName}` | `{ "on": false }` plus `X-CSRF-Token` | 200 that instance |
+| POST | `/api/appliance-commands/{instanceId}/lists` | `{ "commands": [ { "applianceName", "on", "delay"? } ] }` plus `X-CSRF-Token` | 200 one result per entry |
+| GET | `/api/appliance-commands/{instanceId}/scheduled` | — | 200 the stored pending list, or `[]` |
+| DELETE | `/api/appliance-commands/{instanceId}/scheduled?applianceName=` | `X-CSRF-Token` | 204 |
+| DELETE | `/api/appliance-commands/{instanceId}/scheduled/{id}` | `X-CSRF-Token` | 204 |
 
 `instanceId` is a UUID. `applianceName` is the alias. The POST body is exactly `{ "on": bool }`. `commandId` is minted in Quarkus. HTTP keeps `on`; MQTT uses `state`.
 
@@ -47,7 +51,7 @@ Before any instance reports:
 { "csrfToken": "…", "instances": [] }
 ```
 
-Each `instanceName` is a dashboard tab. GET returns `csrfToken`. POST requires `X-CSRF-Token` matching the HttpOnly `freedriver-csrf` cookie. The cookie is `Secure` in `%prod` and omits `Secure` in `%dev` on `http://localhost` and `http://127.0.0.1`. A bad or missing token is 400 with an empty body; that one switch fails and the session continues.
+Each `instanceName` is a dashboard tab. GET returns `csrfToken`. POST requires `X-CSRF-Token` matching the HttpOnly `freedriver-csrf` cookie, and so do the command-list POST and both of its DELETEs. The cookie is `Secure` in `%prod` and omits `Secure` in `%dev` on `http://localhost` and `http://127.0.0.1`. A bad or missing token is 400 with the JSON body `{}`; that one call fails and the session continues.
 
 ### Status codes
 
@@ -56,7 +60,7 @@ Each `instanceName` is a dashboard tab. GET returns `csrfToken`. POST requires `
 | No session | 401 | 401 |
 | Wrong role | 403 | 403 |
 | Extra JSON fields | — | 400 |
-| Missing or wrong CSRF | — | 400, command dropped, empty body |
+| Missing or wrong CSRF | — | 400, command dropped, body `{}` |
 | Unknown `instanceId` | — | 404, command dropped |
 | Unknown `applianceName` | — | 404, command dropped |
 | Known instance, stale | 200, that instance `stale: true` | 409, command dropped |
@@ -65,7 +69,26 @@ Each `instanceName` is a dashboard tab. GET returns `csrfToken`. POST requires `
 | Rate limited | — | 429 |
 | Feature disabled (prod default) | 404 | 404 |
 
-After a Quarkus restart the map is empty until the next state event.
+Command lists use the same session rules. A missing or wrong CSRF token on the list POST and both DELETEs is 400 with the body `{}`.
+
+| Case | POST lists | GET scheduled | DELETE scheduled |
+| --- | --- | --- | --- |
+| No session | 401 | 401 | 401 |
+| Wrong role | 403 | 403 | 403 |
+| String boolean, numeric delay, unknown field, or a body outside the limits | 400, nothing published | — | — |
+| Missing or wrong CSRF | 400, body `{}` | — | 400, body `{}` |
+| Unknown house | 404, nothing published | 200 `[]` | 204, nothing published |
+| Stale snapshot | 409, `InstanceView` with `stale: true`, nothing published | — | — |
+| No scheduled snapshot stored | 409, no body, nothing published | 200 `[]` | — |
+| Missing target | 404, nothing published | — | — |
+| Pending cap full | 429, empty, `X-Freedriver-Pending-Cap: full` | — | — |
+| Spent `appliances.commands` window | 429, empty, no pending-cap header | — | — |
+| Feature disabled | 404 | 404 | 404 |
+| Blank `applianceName`, or an id that is not a canonical UUID | — | — | 400, nothing published |
+
+One list spends one `appliances.commands` permit. A list of 32 undelayed entries waits once, for the command timeout above, plus the publish.
+
+After a Quarkus restart the map is empty until the next state event. The stored scheduled snapshot is in Mongo and remains.
 
 ## MQTT
 
@@ -92,6 +115,7 @@ Map and command are fail-closed (status table above). CSRF protection is the `X-
 - `lastUpdated` is when **Quarkus received** a valid Topic A payload (ISO-8601 UTC).
 - **Stale** = more than 20 seconds since the last valid state, or before the first one.
 - POST waits up to 5 seconds (`FREEDRIVER_COMMAND_TIMEOUT`, default `5s`, hard-capped at 30s) for a state event whose `appliedCommandId` matches the command just issued. Waiters live in `ApplianceControl`.
+- A command list waits once, for that same timeout. Immediate entries complete when state from that house carries `appliedCommandId` equal to the list id. Delayed entries complete when a scheduled message from that house names them. Thirty-two undelayed entries still take one wait, so the longest answer is the 30 second cap plus the time to publish the list. This does not change the timeout.
 - The audit line is `when`, `instance`, `appliance`, `on`, `commandId`, `result` (`confirmed` or `timeout`), and `subject`. `subject` is the caller's OIDC `sub` (the identity `sub` attribute, otherwise the JWT subject), and it is empty when that subject is missing. The line does not include the principal name, cookies, the session id, or the MQTT password.
 
 ## Production safety

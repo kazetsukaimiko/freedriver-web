@@ -62,5 +62,18 @@ class ApplianceSchemasTest {
         assertFalse(MqttAcl.canSubscribe(MqttAcl.Identity.OTHER, state));
         assertFalse(MqttAcl.isAppliancesTopic("freedriver/v1/home/appliances"));
         assertFalse(MqttAcl.isCommandsTopic("freedriver/v1/Cabin/commands"));
+
+        String lists = ApplianceSchemas.commandListsTopic(INSTANCE_ID);
+        String scheduled = ApplianceSchemas.scheduledTopic(INSTANCE_ID);
+        assertTrue(MqttAcl.canPublish(MqttAcl.Identity.API, lists, false));
+        assertFalse(MqttAcl.canPublish(MqttAcl.Identity.API, lists, true));
+        assertFalse(MqttAcl.canPublish(MqttAcl.Identity.AUTONOMY, lists, false));
+        assertTrue(MqttAcl.canSubscribe(MqttAcl.Identity.AUTONOMY, lists));
+        assertFalse(MqttAcl.canSubscribe(MqttAcl.Identity.API, lists));
+        assertTrue(MqttAcl.canPublish(MqttAcl.Identity.AUTONOMY, scheduled, false));
+        assertFalse(MqttAcl.canPublish(MqttAcl.Identity.AUTONOMY, scheduled, true));
+        assertFalse(MqttAcl.canPublish(MqttAcl.Identity.API, scheduled, false));
+        assertTrue(MqttAcl.canSubscribe(MqttAcl.Identity.API, scheduled));
+        assertFalse(MqttAcl.canSubscribe(MqttAcl.Identity.AUTONOMY, scheduled));
     }
 }

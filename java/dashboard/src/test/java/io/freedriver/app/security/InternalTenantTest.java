@@ -179,6 +179,31 @@ class InternalTenantTest {
     }
 
     @Test
+    void an_exchanged_dashboard_token_reaches_command_lists_without_csrf() {
+        String hallway = MockAutonomy.FIXTURE_NAMES.get(0);
+        given().header("Authorization", "Bearer " + exchanged("list-bearer-sub", Set.of("mcp-user", "dashboard")))
+                .contentType("application/json")
+                .body("{\"commands\":[{\"applianceName\":\"" + hallway + "\",\"on\":true}]}")
+                .when()
+                .post("/api/appliance-commands/" + MockAutonomy.INSTANCE_ID + "/lists")
+                .then()
+                .statusCode(409);
+        assertTrue(mock.publishedLists().isEmpty());
+    }
+
+    @Test
+    void an_exchanged_token_without_dashboard_is_403_on_command_lists() {
+        String hallway = MockAutonomy.FIXTURE_NAMES.get(0);
+        given().header("Authorization", "Bearer " + exchanged("list-reader-sub", Set.of("mcp-user")))
+                .contentType("application/json")
+                .body("{\"commands\":[{\"applianceName\":\"" + hallway + "\",\"on\":true}]}")
+                .when()
+                .post("/api/appliance-commands/" + MockAutonomy.INSTANCE_ID + "/lists")
+                .then()
+                .statusCode(403);
+    }
+
+    @Test
     void the_exchanged_token_is_refused_off_the_internal_paths() {
         given().header("Authorization", "Bearer " + exchanged("mcp-sub", Set.of("mcp-user", "dashboard")))
                 .when()

@@ -43,6 +43,12 @@
             <version>${project.version}</version>
         </dependency>
         <dependency>
+            <groupId>io.freedriver</groupId>
+            <artifactId>dashboard-commandlists-impl</artifactId>
+            <version>${project.version}</version>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
             <groupId>io.freedriver.sms</groupId>
             <artifactId>sms-api</artifactId>
             <version>${project.version}</version>

@@ -2,6 +2,8 @@ package io.freedriver.app.appliances;
 
 import io.freedriver.app.metrics.MetricsTopics;
 import io.freedriver.mqtt.contract.Appliance;
+import io.freedriver.mqtt.contract.ApplianceCommandEntry;
+import io.freedriver.mqtt.contract.ApplianceCommandList;
 import io.freedriver.mqtt.contract.ApplianceCommandMessage;
 import io.freedriver.mqtt.contract.ApplianceJson;
 import io.freedriver.mqtt.contract.ApplianceSchemas;
@@ -14,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -71,6 +74,7 @@ class MqttStateWhenCommandsOffTest {
         assertEquals(
                 Set.of(
                         ApplianceSchemas.appliancesTopic(MockAutonomy.INSTANCE_ID),
+                        ApplianceSchemas.scheduledTopic(MockAutonomy.INSTANCE_ID),
                         MetricsTopics.metricsTopic(MockAutonomy.INSTANCE_ID)),
                 Set.copyOf(mqtt.subscriptions()));
         for (String topic : mqtt.subscriptions()) {
@@ -92,6 +96,13 @@ class MqttStateWhenCommandsOffTest {
                 "kaze");
         assertTrue(mqtt.published().isEmpty());
         assertFalse(client.acceptsCommands());
+
+        ApplianceCommandList list = new ApplianceCommandList(
+                UUID.randomUUID().toString(),
+                Instant.parse("2026-12-05T12:00:00Z"),
+                List.of(new ApplianceCommandEntry(UUID.randomUUID().toString(), "hallway", true, null)));
+        assertFalse(client.publishCommandList(MockAutonomy.INSTANCE_ID, list));
+        assertTrue(mqtt.published().isEmpty());
     }
 
     @Test
