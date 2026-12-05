@@ -1,6 +1,5 @@
 package io.freedriver.app.commandlists.service;
 
-import io.freedriver.app.appliances.ApplianceAudit;
 import io.freedriver.app.appliances.ApplianceControl;
 import io.freedriver.app.appliances.ApplianceRoster;
 import io.freedriver.app.appliances.ApplianceInstanceNotFoundException;
@@ -8,9 +7,7 @@ import io.freedriver.app.appliances.ApplianceNotFoundException;
 import io.freedriver.app.appliances.ApplianceSnapshot;
 import io.freedriver.app.appliances.ApplianceStaleException;
 import io.freedriver.app.appliances.AppliancesConfig;
-import io.freedriver.app.appliances.ListSettlement;
 import io.freedriver.app.appliances.MqttLiveClient;
-import io.freedriver.app.errors.NeverScheduledException;
 import io.freedriver.app.errors.PendingCapException;
 import io.freedriver.dashboard.commandlists.api.LatestScheduled;
 import io.freedriver.dashboard.model.api.ApplianceCommandEntryRequest;
@@ -46,21 +43,23 @@ public class CommandListService {
     private final ApplianceControl control;
     private final LatestScheduled scheduled;
     private final MqttLiveClient mqtt;
-    private final ApplianceAudit audit;
+    private final CommandListWait waits;
+    private final CommandListAudit audit;
     private final Supplier<UUID> ids;
 
     @Inject
     public CommandListService(AppliancesConfig config, ApplianceControl control, LatestScheduled scheduled,
-                              MqttLiveClient mqtt, ApplianceAudit audit) {
-        this(config, control, scheduled, mqtt, audit, UUID::randomUUID);
+                              MqttLiveClient mqtt, CommandListWait waits, CommandListAudit audit) {
+        this(config, control, scheduled, mqtt, waits, audit, UUID::randomUUID);
     }
 
     CommandListService(AppliancesConfig config, ApplianceControl control, LatestScheduled scheduled,
-                       MqttLiveClient mqtt, ApplianceAudit audit, Supplier<UUID> ids) {
+                       MqttLiveClient mqtt, CommandListWait waits, CommandListAudit audit, Supplier<UUID> ids) {
         this.config = config;
         this.control = control;
         this.scheduled = scheduled;
         this.mqtt = mqtt;
+        this.waits = waits;
         this.audit = audit;
         this.ids = ids;
     }
@@ -77,7 +76,7 @@ public class CommandListService {
         }
         Optional<ScheduledCommandsMessage> stored = scheduled.latest(instanceId);
         if (stored.isEmpty()) {
-            throw new NeverScheduledException();
+            throw new CommandListErrorMapper.NeverScheduledException();
         }
         for (ApplianceCommandEntryRequest entry : body.commands()) {
             if (snapshot.find(entry.applianceName()).isEmpty()) {
@@ -118,9 +117,19 @@ public class CommandListService {
             }
         }
         ApplianceCommandList list = new ApplianceCommandList(listId, Instant.now(), commands);
-        control.armList(instanceId, listId, immediateIds, delayedIds);
-        mqtt.publishCommandList(instanceId, list);
-        ListSettlement settled = control.awaitList(instanceId, listId, config.boundedCommandTimeout());
+        waits.arm(instanceId, listId, immediateIds, delayedIds);
+        boolean published = false;
+        ListSettlement settled = ListSettlement.none();
+        try {
+            published = mqtt.publishCommandList(instanceId, list);
+            if (published) {
+                settled = waits.await(instanceId, listId, config.boundedCommandTimeout());
+            }
+        } finally {
+            if (!published) {
+                waits.discard(instanceId, listId);
+            }
+        }
 
         Instant auditedAt = Instant.now();
         List<ApplianceCommandResult> results = new ArrayList<>();
@@ -135,7 +144,7 @@ public class CommandListService {
                 dueAt = settled.dueById().get(id);
                 outcome = dueAt == null ? CommandListOutcome.SENT : CommandListOutcome.SCHEDULED;
             }
-            audit.recordList(new ApplianceAudit.ListEvent(
+            audit.record(new CommandListAudit.ListEvent(
                     auditedAt, instanceId, entry.applianceName(), id, outcome.name().toLowerCase(Locale.ROOT), subject));
             results.add(new ApplianceCommandResult(id, entry.applianceName(), outcome, dueAt));
         }

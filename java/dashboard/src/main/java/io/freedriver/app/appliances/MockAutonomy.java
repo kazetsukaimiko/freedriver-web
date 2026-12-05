@@ -1,5 +1,7 @@
 package io.freedriver.app.appliances;
 
+import io.freedriver.app.commandlists.service.CommandListRouted;
+import io.freedriver.app.commandlists.service.ScheduledSnapshotRouted;
 import io.freedriver.dashboard.commandlists.api.LatestScheduled;
 import io.freedriver.mqtt.contract.Appliance;
 import io.freedriver.mqtt.contract.ApplianceCommandEntry;

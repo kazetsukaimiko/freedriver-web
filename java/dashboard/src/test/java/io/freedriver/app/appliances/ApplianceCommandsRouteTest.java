@@ -1,5 +1,9 @@
 package io.freedriver.app.appliances;
 
+import io.freedriver.app.commandlists.service.CommandListAudit;
+import io.freedriver.app.commandlists.service.CommandListWait;
+import io.freedriver.app.commandlists.service.ListSettlement;
+import io.freedriver.app.commandlists.service.ScheduledSnapshotRouted;
 import io.freedriver.app.security.CsrfFilter;
 import io.freedriver.dashboard.api.PendingCapHeader;
 import io.freedriver.dashboard.commandlists.api.LatestScheduled;
@@ -56,6 +60,9 @@ class ApplianceCommandsRouteTest {
 
     @Inject
     ApplianceControl control;
+
+    @Inject
+    CommandListWait waits;
 
     @Inject
     RedisDataSource redis;
@@ -307,11 +314,36 @@ class ApplianceCommandsRouteTest {
                 .when().delete(scheduledPath())
                 .then().statusCode(204));
         assertEquals(1, records.size());
-        assertTrue(records.getFirst().getParameters()[0] instanceof ApplianceAudit.ListEvent);
-        ApplianceAudit.ListEvent event = (ApplianceAudit.ListEvent) records.getFirst().getParameters()[0];
-        assertEquals("hall\r\nway", event.applianceName());
-        assertEquals("ada", event.subject());
-        assertEquals("audit command-list", records.getFirst().getMessage());
+        assertEquals(1, records.size());
+        String message = records.getFirst().getMessage();
+        assertFalse(message.contains("\r"), message);
+        assertFalse(message.contains("\n"), message);
+        assertTrue(message.contains("appliance=hallway"), message);
+        assertTrue(message.contains("result=cancel"), message);
+        assertTrue(message.contains("subject=ada"), message);
+        assertTrue(message.contains("instance=" + MockAutonomy.INSTANCE_ID), message);
+    }
+
+    @Test
+    @TestSecurity(user = "principal-name-not-subject", roles = {"dashboard"}, attributes = {
+            @SecurityAttribute(key = "sub", value = "ada")
+    })
+    void a_confirmed_entry_writes_one_audit_line() {
+        rememberEmpty();
+        List<LogRecord> records = capture(() -> commandSpec().body(list(HALLWAY, true, null))
+                .when().post(listsPath())
+                .then().statusCode(200).body("[0].outcome", is("confirmed")));
+        assertEquals(1, records.size());
+        String message = records.getFirst().getMessage();
+        assertFalse(message.contains("\r"), message);
+        assertFalse(message.contains("\n"), message);
+        assertTrue(message.startsWith("audit command-list "), message);
+        assertTrue(message.contains("instance=" + MockAutonomy.INSTANCE_ID), message);
+        assertTrue(message.contains("appliance=" + HALLWAY), message);
+        assertTrue(message.contains("result=confirmed"), message);
+        assertTrue(message.contains("subject=ada"), message);
+        assertTrue(message.contains("when="), message);
+        assertTrue(message.contains("id="), message);
     }
 
     @Test
@@ -333,22 +365,22 @@ class ApplianceCommandsRouteTest {
         String listId = UUID.randomUUID().toString();
         String entry = UUID.randomUUID().toString();
         Instant due = Instant.parse("2026-12-05T12:00:00Z");
-        control.armList(house, listId, Set.of(), Set.of(entry));
-        control.onScheduled(new ScheduledSnapshotRouted(other, new ScheduledCommandsMessage(
+        waits.arm(house, listId, Set.of(), Set.of(entry));
+        waits.onScheduled(new ScheduledSnapshotRouted(other, new ScheduledCommandsMessage(
                 Instant.parse("2026-12-05T11:00:00Z"),
                 List.of(new PendingCommand(entry, HALLWAY, true, due)))));
-        control.noteListState(other, listId);
-        ListSettlement missed = control.awaitList(house, listId, Duration.ofMillis(20));
+        waits.noteState(other, listId);
+        ListSettlement missed = waits.await(house, listId, Duration.ofMillis(20));
         assertFalse(missed.confirmed());
         assertTrue(missed.dueById().isEmpty());
 
-        control.armList(house, listId, Set.of(), Set.of(entry));
-        control.onScheduled(new ScheduledSnapshotRouted(house, new ScheduledCommandsMessage(
+        waits.arm(house, listId, Set.of(), Set.of(entry));
+        waits.onScheduled(new ScheduledSnapshotRouted(house, new ScheduledCommandsMessage(
                 Instant.parse("2026-12-05T11:00:01Z"),
                 List.of(new PendingCommand(entry, HALLWAY, true, due)))));
-        control.onScheduled(new ScheduledSnapshotRouted(house, new ScheduledCommandsMessage(
+        waits.onScheduled(new ScheduledSnapshotRouted(house, new ScheduledCommandsMessage(
                 Instant.parse("2026-12-05T10:00:00Z"), List.of())));
-        ListSettlement hit = control.awaitList(house, listId, Duration.ofMillis(50));
+        ListSettlement hit = waits.await(house, listId, Duration.ofMillis(50));
         assertEquals(due, hit.dueById().get(entry));
     }
 
@@ -399,12 +431,12 @@ class ApplianceCommandsRouteTest {
     }
 
     private static List<LogRecord> capture(Runnable call) {
-        Logger logger = Logger.getLogger(ApplianceAudit.class.getName());
+        Logger logger = Logger.getLogger(CommandListAudit.class.getName());
         List<LogRecord> records = new ArrayList<>();
         Handler handler = new Handler() {
             @Override
             public void publish(LogRecord record) {
-                if ("audit command-list".equals(record.getMessage())) {
+                if (record.getMessage() != null && record.getMessage().startsWith("audit command-list ")) {
                     records.add(record);
                 }
             }

@@ -8,13 +8,11 @@ import io.freedriver.dashboard.model.api.PendingApplianceCommand;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import jakarta.ws.rs.Path;
 
 import java.util.List;
 import java.util.UUID;
 
 @ApplicationScoped
-@Path("/api/appliance-commands")
 public class ApplianceCommandsResource implements ApplianceCommandsApi {
 
     @Inject

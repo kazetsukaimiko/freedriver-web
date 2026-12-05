@@ -1,6 +1,5 @@
 package io.freedriver.app.commandlists.service;
 
-import io.freedriver.app.appliances.ApplianceAudit;
 import io.freedriver.app.appliances.ApplianceControl;
 import io.freedriver.app.appliances.MqttLiveClient;
 import io.freedriver.dashboard.commandlists.api.LatestScheduled;
@@ -21,11 +20,11 @@ public class PendingCommandsService {
     private final ApplianceControl control;
     private final LatestScheduled scheduled;
     private final MqttLiveClient mqtt;
-    private final ApplianceAudit audit;
+    private final CommandListAudit audit;
 
     @Inject
     public PendingCommandsService(ApplianceControl control, LatestScheduled scheduled, MqttLiveClient mqtt,
-                                  ApplianceAudit audit) {
+                                  CommandListAudit audit) {
         this.control = control;
         this.scheduled = scheduled;
         this.mqtt = mqtt;
@@ -68,7 +67,7 @@ public class PendingCommandsService {
     }
 
     private void auditCancel(UUID instanceId, String applianceName, String id, String subject) {
-        audit.recordList(new ApplianceAudit.ListEvent(
+        audit.record(new CommandListAudit.ListEvent(
                 Instant.now(), instanceId, applianceName, id, "cancel", subject));
     }
 }

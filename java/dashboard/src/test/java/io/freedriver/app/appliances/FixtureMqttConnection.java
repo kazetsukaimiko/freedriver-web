@@ -77,9 +77,9 @@ public class FixtureMqttConnection implements MqttConnection {
         return List.copyOf(published);
     }
 
+    /** Clears published traffic. Leaves the session flag as connect, drop, or close set it. */
     public void reset() {
         published.clear();
-        connected = true;
         failSubscribeSuffix = null;
     }
 

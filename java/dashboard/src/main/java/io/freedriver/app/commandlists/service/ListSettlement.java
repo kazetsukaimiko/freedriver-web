@@ -1,4 +1,4 @@
-package io.freedriver.app.appliances;
+package io.freedriver.app.commandlists.service;
 
 import java.time.Instant;
 import java.util.Map;

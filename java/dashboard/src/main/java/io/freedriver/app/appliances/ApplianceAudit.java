@@ -6,24 +6,14 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
 import java.util.UUID;
-import java.util.logging.Level;
 
 @ApplicationScoped
 public class ApplianceAudit {
 
     private static final Logger log = LoggerFactory.getLogger(ApplianceAudit.class);
-    private static final java.util.logging.Logger lists = java.util.logging.Logger.getLogger(ApplianceAudit.class.getName());
 
     public void record(Event event) {
         log.info(line(event));
-    }
-
-    /**
-     * One record per list entry and per cancel. Caller-controlled fields stay on the event.
-     * The message is a fixed word, so a name that contains CR or LF does not open a second record.
-     */
-    public void recordList(ListEvent event) {
-        lists.log(Level.INFO, "audit command-list", event);
     }
 
     static String line(Event event) {
@@ -49,21 +39,6 @@ public class ApplianceAudit {
             String subject) {
 
         public Event {
-            if (subject != null && subject.isBlank()) {
-                subject = null;
-            }
-        }
-    }
-
-    public record ListEvent(
-            Instant when,
-            UUID instanceId,
-            String applianceName,
-            String id,
-            String result,
-            String subject) {
-
-        public ListEvent {
             if (subject != null && subject.isBlank()) {
                 subject = null;
             }

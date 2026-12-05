@@ -3,6 +3,8 @@ package io.freedriver.app.appliances;
 import io.freedriver.app.metrics.IoTimer;
 import io.freedriver.app.metrics.MqttHandlerTimer;
 import io.freedriver.app.mqttlog.HouseMqttLog;
+import io.freedriver.app.commandlists.service.CommandListRouted;
+import io.freedriver.app.commandlists.service.ScheduledSnapshotRouted;
 import io.freedriver.dashboard.commandlists.api.LatestScheduled;
 import io.freedriver.mqtt.MqttConnection;
 import io.freedriver.mqtt.contract.ApplianceCommandList;
@@ -199,13 +201,14 @@ public class MqttLiveClient {
      * Publishes one list, QoS 1, not retained. Mock mode hands it to {@link MockAutonomy} and does
      * not touch the broker. Live commands off, or no session, publishes nothing.
      */
-    public void publishCommandList(UUID instanceId, ApplianceCommandList list) {
+    /** True when the list was handed to mock autonomy or accepted by the broker. */
+    public boolean publishCommandList(UUID instanceId, ApplianceCommandList list) {
         if (appliances.mock()) {
             lists.fire(new CommandListRouted(instanceId, list));
-            return;
+            return true;
         }
         if (!appliances.liveCommands() || connection == null) {
-            return;
+            return false;
         }
         try {
             connection.publish(
@@ -213,8 +216,10 @@ public class MqttLiveClient {
                     ApplianceJson.writeCommandList(list).getBytes(StandardCharsets.UTF_8),
                     ApplianceSchemas.QOS,
                     false);
+            return true;
         } catch (RuntimeException e) {
             HouseMqttLog.commandFailed(list.listId(), instanceId);
+            return false;
         }
     }
 
