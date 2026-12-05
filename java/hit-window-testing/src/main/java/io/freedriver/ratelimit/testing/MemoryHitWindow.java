@@ -1,4 +1,6 @@
-package io.freedriver.ratelimit;
+package io.freedriver.ratelimit.testing;
+
+import io.freedriver.ratelimit.HitWindow;
 
 import java.time.Clock;
 import java.util.ArrayDeque;
