@@ -51,6 +51,19 @@ class AppliancesDisabledTest {
     }
 
     @Test
+    @TestSecurity(user = "ada", roles = {"dashboard"})
+    void command_lists_are_404_when_disabled() {
+        given().contentType(ContentType.JSON)
+                .body("{\"commands\":[{\"applianceName\":\"hallway\",\"on\":true}]}")
+                .when().post("/api/appliance-commands/" + MockAutonomy.INSTANCE_ID + "/lists")
+                .then().statusCode(404);
+        given().when().get("/api/appliance-commands/" + MockAutonomy.INSTANCE_ID + "/scheduled")
+                .then().statusCode(404);
+        given().when().delete("/api/appliance-commands/" + MockAutonomy.INSTANCE_ID + "/scheduled?applianceName=hallway")
+                .then().statusCode(404);
+    }
+
+    @Test
     void hello_still_public() {
         given().when().get("/api/hello").then().statusCode(200);
     }

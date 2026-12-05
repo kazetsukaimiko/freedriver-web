@@ -22,6 +22,8 @@ import java.util.UUID;
  * A row whose command fails or times out is claimed again when its lease ends, up to
  * {@link #MAX_ATTEMPTS}; after that it is deleted and the audit records {@code failed}.
  */
+/** Callers move to the command-list routes. This poller stays and still fires stored rows. */
+@Deprecated
 @ApplicationScoped
 public class ScheduledSwitchPoller {
 

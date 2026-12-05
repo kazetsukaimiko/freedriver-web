@@ -24,6 +24,7 @@ class ArchitectureTest {
             Path.of("../mcp-support/target/classes"),
             Path.of("../dashboard-model/target/classes"),
             Path.of("../dashboard-api/target/classes"),
+            Path.of("../dashboard-commandlists-impl/target/classes"),
             Path.of("../dashboard/target/classes"),
             Path.of("../agent-dispatcher-model/target/classes"),
             Path.of("../agent-dispatcher-api/target/classes"),

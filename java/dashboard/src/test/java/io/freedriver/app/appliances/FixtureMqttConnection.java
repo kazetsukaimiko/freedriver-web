@@ -26,6 +26,7 @@ public class FixtureMqttConnection implements MqttConnection {
     private final Map<String, MessageHandler> handlers = new ConcurrentHashMap<>();
     private final List<Published> published = new CopyOnWriteArrayList<>();
     private volatile boolean connected;
+    private volatile String failSubscribeSuffix;
 
     @Override
     public void connect() {
@@ -35,7 +36,14 @@ public class FixtureMqttConnection implements MqttConnection {
     @Override
     public void subscribe(String topic, int qos, MessageHandler handler) {
         MqttBrokers.assertExactTopic(topic);
+        if (failSubscribeSuffix != null && topic.endsWith(failSubscribeSuffix)) {
+            throw new IllegalStateException("subscribe-failed");
+        }
         handlers.put(topic, handler);
+    }
+
+    public void failSubscribeSuffix(String suffix) {
+        this.failSubscribeSuffix = suffix;
     }
 
     @Override
@@ -69,9 +77,10 @@ public class FixtureMqttConnection implements MqttConnection {
         return List.copyOf(published);
     }
 
+    /** Clears published traffic. Leaves the session flag as connect, drop, or close set it. */
     public void reset() {
         published.clear();
-        connected = true;
+        failSubscribeSuffix = null;
     }
 
     public void publishState(String topic, String payload) {

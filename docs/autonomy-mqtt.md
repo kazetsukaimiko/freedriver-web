@@ -146,7 +146,7 @@ QoS 1 can redeliver a list. Drop a list whose `issuedAt` is more than 20 seconds
 
 ## Topic D — scheduled snapshot (autonomy → Quarkus)
 
-`ScheduledCommandsMessage` is the controller's complete pending set on `freedriver/v1/__INSTANCE_ID__/scheduled`, QoS 1, retain false. The controller publishes it at start, on every change, and with each state map. The broker grants that instance's `autonomy` write of the exact topic and `api` read of `freedriver/v1/+/scheduled`. `pending: []` means the pending set is empty. The pending set survives a controller restart, and the start snapshot carries it.
+`ScheduledCommandsMessage` is the controller's complete pending set on `freedriver/v1/__INSTANCE_ID__/scheduled`, QoS 1, retain false. The dashboard publishes command lists on the house's command-lists topic and stores the latest scheduled snapshot per house. The controller publishes that snapshot at start, on every change, and with each state map. The broker grants that instance's `autonomy` write of the exact topic and `api` read of `freedriver/v1/+/scheduled`. `pending: []` means the pending set is empty. The pending set survives a controller restart, and the start snapshot carries it. The stored snapshot survives a dashboard restart.
 
 ```json
 {

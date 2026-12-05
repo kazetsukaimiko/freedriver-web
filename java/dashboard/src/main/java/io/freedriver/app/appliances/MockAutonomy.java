@@ -1,8 +1,16 @@
 package io.freedriver.app.appliances;
 
+import io.freedriver.app.commandlists.service.CommandListRouted;
+import io.freedriver.app.commandlists.service.ScheduledSnapshotRouted;
+import io.freedriver.dashboard.commandlists.api.LatestScheduled;
 import io.freedriver.mqtt.contract.Appliance;
+import io.freedriver.mqtt.contract.ApplianceCommandEntry;
+import io.freedriver.mqtt.contract.ApplianceCommandList;
 import io.freedriver.mqtt.contract.ApplianceCommandMessage;
 import io.freedriver.mqtt.contract.ApplianceStateMessage;
+import io.freedriver.mqtt.contract.CommandListEntry;
+import io.freedriver.mqtt.contract.PendingCommand;
+import io.freedriver.mqtt.contract.ScheduledCommandsMessage;
 import io.quarkus.logging.Log;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PreDestroy;
@@ -12,6 +20,7 @@ import jakarta.enterprise.event.Event;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -52,9 +61,16 @@ public class MockAutonomy {
     @Inject
     Event<ApplianceStateRouted> states;
 
+    @Inject
+    Event<ScheduledSnapshotRouted> scheduledEvents;
+
+    @Inject
+    LatestScheduled latestScheduled;
+
     private final Object lock = new Object();
     private final Map<UUID, InstanceSlot> instances = new LinkedHashMap<>();
     private final List<ApplianceCommandRouted> published = new CopyOnWriteArrayList<>();
+    private final List<CommandListRouted> publishedLists = new CopyOnWriteArrayList<>();
     private volatile boolean confirmCommands = true;
     private ScheduledExecutorService refresh;
 
@@ -100,13 +116,55 @@ public class MockAutonomy {
         apply(routed.instanceId(), routed.command());
     }
 
+    void onList(@Observes CommandListRouted routed) {
+        if (!config.mock()) {
+            return;
+        }
+        synchronized (lock) {
+            if (!instances.containsKey(routed.instanceId())) {
+                return;
+            }
+        }
+        publishedLists.add(routed);
+        if (!confirmCommands) {
+            return;
+        }
+        ApplianceCommandList list = routed.list();
+        List<PendingCommand> pending = new ArrayList<>();
+        Instant dueBase = Instant.now();
+        boolean appliance = false;
+        for (CommandListEntry entry : list.commands()) {
+            if (entry instanceof ApplianceCommandEntry command) {
+                appliance = true;
+                applyState(routed.instanceId(), command.target(), command.state());
+                if (command.delay() != null && !command.delay().isZero()) {
+                    pending.add(new PendingCommand(
+                            command.id(), command.target(), command.state(), dueBase.plus(command.delay())));
+                }
+            }
+        }
+        if (appliance) {
+            emit(routed.instanceId(), list.listId());
+        }
+        if (!pending.isEmpty()) {
+            ScheduledCommandsMessage message = new ScheduledCommandsMessage(Instant.now(), pending);
+            latestScheduled.replaceIfNewer(routed.instanceId(), message);
+            scheduledEvents.fire(new ScheduledSnapshotRouted(routed.instanceId(), message));
+        }
+    }
+
     public List<ApplianceCommandRouted> publishedCommands() {
         return List.copyOf(published);
+    }
+
+    public List<CommandListRouted> publishedLists() {
+        return List.copyOf(publishedLists);
     }
 
     public void reset() {
         confirmCommands = true;
         published.clear();
+        publishedLists.clear();
         if (config.mock()) {
             restoreFixtures();
             emit(INSTANCE_ID, null);
@@ -139,6 +197,16 @@ public class MockAutonomy {
             slot.appliances.put(command.applianceName(), command.state());
         }
         emit(instanceId, command.commandId());
+    }
+
+    private void applyState(UUID instanceId, String applianceName, boolean on) {
+        synchronized (lock) {
+            InstanceSlot slot = instances.get(instanceId);
+            if (slot == null || !slot.appliances.containsKey(applianceName)) {
+                return;
+            }
+            slot.appliances.put(applianceName, on);
+        }
     }
 
     private void restoreFixtures() {

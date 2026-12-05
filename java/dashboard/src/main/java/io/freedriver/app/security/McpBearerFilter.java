@@ -9,7 +9,8 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 /**
  * The portal takes a session cookie, not a bearer: while OIDC is on, a request with a Bearer
- * token is 401 on every dashboard route except {@code /api/mcp} and {@code /api/appliances}.
+ * token is 401 on every dashboard route except {@code /api/mcp}, {@code /api/appliances}, and
+ * {@code /api/appliance-commands}.
  * There the {@link InternalTenant} checks it: autonomy-mcp's exchanged token for the connecting
  * user. The MCP bearer endpoint is the autonomy-mcp process.
  */

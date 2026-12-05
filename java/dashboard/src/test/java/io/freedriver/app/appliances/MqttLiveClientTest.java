@@ -1,11 +1,19 @@
 package io.freedriver.app.appliances;
 
+import io.freedriver.app.commandlists.service.CommandListWait;
+import io.freedriver.app.commandlists.service.ListSettlement;
+import io.freedriver.dashboard.commandlists.api.LatestScheduled;
+import io.freedriver.dashboard.commandlists.impl.mongo.ScheduledSnapshotRepository;
 import io.freedriver.mqtt.contract.Appliance;
+import io.freedriver.mqtt.contract.ApplianceCommandEntry;
+import io.freedriver.mqtt.contract.ApplianceCommandList;
 import io.freedriver.mqtt.contract.ApplianceCommandMessage;
 import io.freedriver.mqtt.contract.ApplianceJson;
 import io.freedriver.app.metrics.MetricsTopics;
 import io.freedriver.mqtt.contract.ApplianceSchemas;
 import io.freedriver.mqtt.contract.ApplianceStateMessage;
+import io.freedriver.mqtt.contract.PendingCommand;
+import io.freedriver.mqtt.contract.ScheduledCommandsMessage;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -63,12 +71,24 @@ public class MqttLiveClientTest {
     @Inject
     ApplianceRoster roster;
 
+    @Inject
+    CommandListWait waits;
+
+    @Inject
+    LatestScheduled scheduled;
+
+    @Inject
+    ScheduledSnapshotRepository snapshots;
+
     @BeforeEach
     void reset() {
         mqtt.reset();
         roster.deleteById(MockAutonomy.INSTANCE_ID.toString());
         roster.deleteById(SILENT.toString());
         roster.deleteById(UNKNOWN.toString());
+        snapshots.deleteById(MockAutonomy.INSTANCE_ID.toString());
+        snapshots.deleteById(SILENT.toString());
+        snapshots.deleteById(UNKNOWN.toString());
     }
 
     @Test
@@ -79,6 +99,8 @@ public class MqttLiveClientTest {
                 Set.of(
                         ApplianceSchemas.appliancesTopic(MockAutonomy.INSTANCE_ID),
                         ApplianceSchemas.appliancesTopic(SILENT),
+                        ApplianceSchemas.scheduledTopic(MockAutonomy.INSTANCE_ID),
+                        ApplianceSchemas.scheduledTopic(SILENT),
                         MetricsTopics.metricsTopic(MockAutonomy.INSTANCE_ID),
                         MetricsTopics.metricsTopic(SILENT)),
                 Set.copyOf(mqtt.subscriptions()));
@@ -271,6 +293,74 @@ public class MqttLiveClientTest {
             Thread.sleep(700);
             assertFalse(logs.all().contains("mqtt command unacknowledged commandId=cmd-log-ack"), logs.all());
             assertTrue(logs.all().contains("user=kaze"), logs.all());
+        }
+    }
+
+    @Test
+    void command_list_publishes_once_on_its_topic_qos_1_not_retained() {
+        String entry = UUID.randomUUID().toString();
+        ApplianceCommandList list = new ApplianceCommandList(
+                UUID.randomUUID().toString(),
+                Instant.parse("2026-12-05T12:00:00Z"),
+                List.of(new ApplianceCommandEntry(entry, "hallway", true, null)));
+
+        assertTrue(client.publishCommandList(MockAutonomy.INSTANCE_ID, list));
+
+        assertEquals(1, mqtt.published().size());
+        FixtureMqttConnection.Published published = mqtt.published().getFirst();
+        assertEquals(ApplianceSchemas.commandListsTopic(MockAutonomy.INSTANCE_ID), published.topic());
+        assertEquals(ApplianceSchemas.QOS, published.qos());
+        assertFalse(published.retain());
+        assertEquals(list, ApplianceJson.readCommandList(published.payloadUtf8()));
+    }
+
+    @Test
+    void scheduled_message_is_stored_and_completes_a_wait_and_bad_payloads_are_dropped() {
+        String entry = UUID.randomUUID().toString();
+        String listId = UUID.randomUUID().toString();
+        Instant due = Instant.parse("2026-12-05T18:00:00Z");
+        Instant publishedAt = Instant.parse("2026-12-05T12:00:00Z");
+        waits.arm(MockAutonomy.INSTANCE_ID, listId, Set.of(), Set.of(entry));
+        ScheduledCommandsMessage message = new ScheduledCommandsMessage(
+                publishedAt, List.of(new PendingCommand(entry, "hallway", true, due)));
+        String topic = ApplianceSchemas.scheduledTopic(MockAutonomy.INSTANCE_ID);
+
+        client.onScheduledMessage(topic, ApplianceJson.writeScheduled(message).getBytes(StandardCharsets.UTF_8));
+
+        ListSettlement settlement = waits.await(MockAutonomy.INSTANCE_ID, listId, Duration.ofSeconds(2));
+        assertEquals(due, settlement.dueById().get(entry));
+        assertFalse(settlement.confirmed());
+        assertEquals(message, scheduled.latest(MockAutonomy.INSTANCE_ID).orElseThrow());
+
+        byte[] oversized = new byte[MqttLiveClient.MAX_STATE_BYTES + 1];
+        oversized[0] = '{';
+        client.onScheduledMessage(topic, oversized);
+        client.onScheduledMessage(topic, "{not-json".getBytes(StandardCharsets.UTF_8));
+        client.onScheduledMessage(
+                ApplianceSchemas.scheduledTopic(UNKNOWN),
+                ApplianceJson.writeScheduled(new ScheduledCommandsMessage(
+                        publishedAt.plusSeconds(30), List.of())).getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(message, scheduled.latest(MockAutonomy.INSTANCE_ID).orElseThrow());
+        assertTrue(scheduled.latest(UNKNOWN).isEmpty());
+    }
+
+    @Test
+    void a_refused_scheduled_subscribe_keeps_the_house_and_logs_once() {
+        UUID house = UUID.fromString("33333333-3333-4333-8333-333333333333");
+        mqtt.failSubscribeSuffix("/scheduled");
+        try (MqttLogCapture logs = MqttLogCapture.open()) {
+            client.follow(house);
+            assertTrue(mqtt.subscriptions().contains(ApplianceSchemas.appliancesTopic(house)));
+            assertFalse(mqtt.subscriptions().contains(ApplianceSchemas.scheduledTopic(house)));
+            assertTrue(mqtt.subscriptions().contains(ApplianceSchemas.appliancesTopic(MockAutonomy.INSTANCE_ID)));
+            client.followScheduled(house);
+            String line = logs.find("subscribe-failed");
+            assertTrue(line.contains(ApplianceSchemas.scheduledTopic(house)), line);
+            assertEquals(1, logs.all().split("subscribe-failed", -1).length - 1);
+        } finally {
+            mqtt.failSubscribeSuffix(null);
+            client.unfollow(house);
         }
     }
 

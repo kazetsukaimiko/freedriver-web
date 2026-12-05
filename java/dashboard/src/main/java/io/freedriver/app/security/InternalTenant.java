@@ -31,7 +31,9 @@ public class InternalTenant implements TenantResolver {
     }
 
     static boolean internalPath(String path) {
-        return path != null && (under(path, "/api/mcp") || under(path, "/api/appliances"));
+        return path != null && (under(path, "/api/mcp")
+                || under(path, "/api/appliances")
+                || under(path, "/api/appliance-commands"));
     }
 
     /** True when quarkus-oidc authenticated this identity through the internal tenant. */
