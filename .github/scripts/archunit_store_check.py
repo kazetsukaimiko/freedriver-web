@@ -58,6 +58,8 @@ STORE = "src/test/resources/archunit-store"
 RULES = "stored.rules"
 LABEL = "freeze-new-violation"
 LABEL_OWNER = "kazetsukaimiko"
+# The repositories are moving from the first owner to the second; a follow-up may live under either.
+REPOSITORY_OWNERS = ("kazetsukaimiko", "lonewatt")
 FOLLOWUP_FORMAT = "Freeze-followup: <owner/repo>#<n>"
 FOLLOWUP_LINE = re.compile(r"^Freeze-followup:\s*(.*)$")
 FOLLOWUP_REF = re.compile(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#([1-9]\d*)$")
@@ -360,8 +362,8 @@ def followup_failures(refs: list[tuple[str, str, str]], bad: list[str], issue_of
             failures.append(f"{ref} is a pull request, not an issue")
             continue
         live_owner, live_name = _repo_name(issue)
-        if live_owner.casefold() != LABEL_OWNER.casefold() or not live_name:
-            failures.append(f"{ref} is outside kazetsukaimiko")
+        if live_owner.casefold() not in REPOSITORY_OWNERS or not live_name:
+            failures.append(f"{ref} is outside kazetsukaimiko and lonewatt")
             continue
         if issue.get("state") != "open":
             failures.append(f"{ref} is closed")
@@ -701,6 +703,13 @@ def self_test() -> int:
                        check(repo, base, lambda: owner_label, say=outside_said.append,
                              body_of=lambda: outside_body, issue_of=lookup_of(outside_answers)) == 1
                        and any("is outside kazetsukaimiko" in line for line in outside_said)))
+
+        moved_body = "Freeze-followup: lonewatt/freedriver-web#5\n"
+        moved_answers = {("lonewatt", "freedriver-web", "5"):
+                         open_issue(owner="lonewatt", number=5)}
+        checks.append(("an issue in the organization passes",
+                       check(repo, base, lambda: owner_label, say=quiet,
+                             body_of=lambda: moved_body, issue_of=lookup_of(moved_answers)) == 0))
 
         pr_said: list[str] = []
         pr_body = "Freeze-followup: kazetsukaimiko/freedriver-web#100\n"

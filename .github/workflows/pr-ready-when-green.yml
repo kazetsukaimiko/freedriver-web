@@ -13,7 +13,7 @@ on:
 
 jobs:
   ready:
-    if: github.repository == 'kazetsukaimiko/freedriver-web' && github.event.workflow_run.conclusion == 'success'
+    if: contains(fromJSON('["kazetsukaimiko/freedriver-web","lonewatt/freedriver-web"]'), github.repository) && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     permissions:
       actions: read

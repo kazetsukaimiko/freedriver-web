@@ -21,7 +21,7 @@ concurrency:
 jobs:
   api-split:
     runs-on: ubuntu-latest
-    if: github.repository == 'kazetsukaimiko/freedriver-web'
+    if: contains(fromJSON('["kazetsukaimiko/freedriver-web","lonewatt/freedriver-web"]'), github.repository)
     permissions:
       contents: read
       pull-requests: read

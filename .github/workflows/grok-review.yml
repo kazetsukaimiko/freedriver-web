@@ -21,7 +21,7 @@ jobs:
   review:
     name: Principled Engineering Review
     runs-on: ubuntu-latest
-    if: github.repository == 'kazetsukaimiko/freedriver-web' && github.event.pull_request.head.repo.full_name == github.repository
+    if: contains(fromJSON('["kazetsukaimiko/freedriver-web","lonewatt/freedriver-web"]'), github.repository) && github.event.pull_request.head.repo.full_name == github.repository
     environment: grok-review
     permissions:
       contents: read
@@ -64,7 +64,7 @@ jobs:
   security-review:
     name: Security Review
     runs-on: ubuntu-latest
-    if: github.repository == 'kazetsukaimiko/freedriver-web' && github.event.pull_request.head.repo.full_name == github.repository
+    if: contains(fromJSON('["kazetsukaimiko/freedriver-web","lonewatt/freedriver-web"]'), github.repository) && github.event.pull_request.head.repo.full_name == github.repository
     environment: grok-review
     permissions:
       contents: read

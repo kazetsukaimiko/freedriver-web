@@ -2,31 +2,34 @@
 # VPS pulls them. `docker-compose.ghcr.yml` is loaded only by the Deploy
 # workflow; local `docker compose` never reads it.
 #
+# IMAGE_OWNER is the repository owner. Deploy sets it, and writes it to
+# .build-number.env on the VPS, so the names follow the repository.
+#
 # pull_policy is missing: Deploy pulls the stamp tag before `up`. The base
 # file keeps pull_policy build for keycloak and sms, so a local `up` builds
 # those images.
 services:
   dashboard:
-    image: ghcr.io/kazetsukaimiko/freedriver-web/dashboard:${BUILD_NUMBER:-1.0.0-SNAPSHOT}
+    image: ghcr.io/${IMAGE_OWNER:-kazetsukaimiko}/freedriver-web/dashboard:${BUILD_NUMBER:-1.0.0-SNAPSHOT}
     pull_policy: missing
   agent-dispatcher:
-    image: ghcr.io/kazetsukaimiko/freedriver-web/agent-dispatcher:${BUILD_NUMBER:-1.0.0-SNAPSHOT}
+    image: ghcr.io/${IMAGE_OWNER:-kazetsukaimiko}/freedriver-web/agent-dispatcher:${BUILD_NUMBER:-1.0.0-SNAPSHOT}
     pull_policy: missing
   autonomy-mcp:
-    image: ghcr.io/kazetsukaimiko/freedriver-web/autonomy-mcp:${BUILD_NUMBER:-1.0.0-SNAPSHOT}
+    image: ghcr.io/${IMAGE_OWNER:-kazetsukaimiko}/freedriver-web/autonomy-mcp:${BUILD_NUMBER:-1.0.0-SNAPSHOT}
     pull_policy: missing
   keycloak:
-    image: ghcr.io/kazetsukaimiko/freedriver-web/keycloak:${BUILD_NUMBER:-1.0.0-SNAPSHOT}
+    image: ghcr.io/${IMAGE_OWNER:-kazetsukaimiko}/freedriver-web/keycloak:${BUILD_NUMBER:-1.0.0-SNAPSHOT}
     pull_policy: missing
   sms:
-    image: ghcr.io/kazetsukaimiko/freedriver-web/sms:${BUILD_NUMBER:-1.0.0-SNAPSHOT}
+    image: ghcr.io/${IMAGE_OWNER:-kazetsukaimiko}/freedriver-web/sms:${BUILD_NUMBER:-1.0.0-SNAPSHOT}
     pull_policy: missing
   docker-logs-proxy:
-    image: ghcr.io/kazetsukaimiko/freedriver-web/docker-logs-proxy:${BUILD_NUMBER:-1.0.0-SNAPSHOT}
+    image: ghcr.io/${IMAGE_OWNER:-kazetsukaimiko}/freedriver-web/docker-logs-proxy:${BUILD_NUMBER:-1.0.0-SNAPSHOT}
     pull_policy: missing
   mosquitto:
-    image: ghcr.io/kazetsukaimiko/freedriver-web/mosquitto:${BUILD_NUMBER:-1.0.0-SNAPSHOT}
+    image: ghcr.io/${IMAGE_OWNER:-kazetsukaimiko}/freedriver-web/mosquitto:${BUILD_NUMBER:-1.0.0-SNAPSHOT}
     pull_policy: missing
   mosquitto-cert-sync:
-    image: ghcr.io/kazetsukaimiko/freedriver-web/mosquitto-cert-sync:${BUILD_NUMBER:-1.0.0-SNAPSHOT}
+    image: ghcr.io/${IMAGE_OWNER:-kazetsukaimiko}/freedriver-web/mosquitto-cert-sync:${BUILD_NUMBER:-1.0.0-SNAPSHOT}
     pull_policy: missing

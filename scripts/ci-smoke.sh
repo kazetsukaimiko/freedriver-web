@@ -193,7 +193,7 @@ product_differs_from_release() {
 PULLED=()
 pull_or_build() {
   local service="$1"
-  local image="ghcr.io/kazetsukaimiko/freedriver-web/${service}:${GHCR_TAG}"
+  local image="ghcr.io/${IMAGE_OWNER:-kazetsukaimiko}/freedriver-web/${service}:${GHCR_TAG}"
   local local_name="${COMPOSE_PROJECT_NAME}-${service}"
   if docker pull "$image"; then
     docker tag "$image" "$local_name"

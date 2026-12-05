@@ -19,7 +19,7 @@ concurrency:
 jobs:
   pending:
     timeout-minutes: 10
-    if: github.repository == 'kazetsukaimiko/freedriver-web' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == 'kazetsukaimiko/freedriver-web'
+    if: contains(fromJSON('["kazetsukaimiko/freedriver-web","lonewatt/freedriver-web"]'), github.repository) && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == 'kazetsukaimiko/freedriver-web'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -42,7 +42,7 @@ jobs:
 
   collect:
     timeout-minutes: 15
-    if: github.repository == 'kazetsukaimiko/freedriver-web' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == 'kazetsukaimiko/freedriver-web'
+    if: contains(fromJSON('["kazetsukaimiko/freedriver-web","lonewatt/freedriver-web"]'), github.repository) && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == 'kazetsukaimiko/freedriver-web'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -70,7 +70,7 @@ jobs:
   evaluate:
     needs: collect
     timeout-minutes: 90
-    if: needs.collect.result == 'success' && needs.collect.outputs.eligible == 'true' && github.repository == 'kazetsukaimiko/freedriver-web' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == 'kazetsukaimiko/freedriver-web'
+    if: needs.collect.result == 'success' && needs.collect.outputs.eligible == 'true' && contains(fromJSON('["kazetsukaimiko/freedriver-web","lonewatt/freedriver-web"]'), github.repository) && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == 'kazetsukaimiko/freedriver-web'
     runs-on: ubuntu-latest
     environment: grok-review
     permissions:
@@ -101,7 +101,7 @@ jobs:
   publish:
     needs: [pending, collect, evaluate]
     timeout-minutes: 10
-    if: always() && github.repository == 'kazetsukaimiko/freedriver-web' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == 'kazetsukaimiko/freedriver-web'
+    if: always() && contains(fromJSON('["kazetsukaimiko/freedriver-web","lonewatt/freedriver-web"]'), github.repository) && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == 'kazetsukaimiko/freedriver-web'
     runs-on: ubuntu-latest
     permissions:
       contents: read

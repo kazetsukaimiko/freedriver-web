@@ -12,7 +12,7 @@ permissions:
 jobs:
   release-please:
     runs-on: ubuntu-latest
-    if: github.repository == 'kazetsukaimiko/freedriver-web'
+    if: contains(fromJSON('["kazetsukaimiko/freedriver-web","lonewatt/freedriver-web"]'), github.repository)
     steps:
       - uses: googleapis/release-please-action@v4
         with:
