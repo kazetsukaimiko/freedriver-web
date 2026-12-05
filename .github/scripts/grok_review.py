@@ -45,7 +45,9 @@ MAX_REVIEW_CHARS = 65_000
 MAX_CHANGED_FILES = 200
 MAX_NEIGHBOR_FILES = 200
 MAX_COLLECTION_BYTES = MAX_PACK_CHARS
-ALLOWED_REPOSITORY = "kazetsukaimiko/freedriver-web"
+ALLOWED_REPOSITORIES = ("kazetsukaimiko/freedriver-web", "lonewatt/freedriver-web")
+_RUNNING_IN = os.environ.get("GITHUB_REPOSITORY", "")
+ALLOWED_REPOSITORY = _RUNNING_IN if _RUNNING_IN in ALLOWED_REPOSITORIES else ALLOWED_REPOSITORIES[0]
 VERDICT_VALUES = (
     "approve-as-is",
     "approve-with-tickets",

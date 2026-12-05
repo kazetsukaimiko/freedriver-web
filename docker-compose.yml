@@ -26,7 +26,7 @@ services:
         BUILD_NUMBER: ${BUILD_NUMBER:-1.0.0-SNAPSHOT}
       # Links the GHCR package to this repo when Deploy pushes the image.
       labels:
-        org.opencontainers.image.source: https://github.com/kazetsukaimiko/freedriver-web
+        org.opencontainers.image.source: https://github.com/${IMAGE_OWNER:-kazetsukaimiko}/freedriver-web
     restart: unless-stopped
     environment:
       QUARKUS_OIDC_AUTH_SERVER_URL: https://auth.freedriver.io/realms/freedriver
@@ -83,7 +83,7 @@ services:
       args:
         BUILD_NUMBER: ${BUILD_NUMBER:-1.0.0-SNAPSHOT}
       labels:
-        org.opencontainers.image.source: https://github.com/kazetsukaimiko/freedriver-web
+        org.opencontainers.image.source: https://github.com/${IMAGE_OWNER:-kazetsukaimiko}/freedriver-web
     restart: unless-stopped
     environment:
       QUARKUS_OIDC_AUTH_SERVER_URL: https://auth.freedriver.io/realms/freedriver
@@ -116,7 +116,7 @@ services:
       args:
         BUILD_NUMBER: ${BUILD_NUMBER:-1.0.0-SNAPSHOT}
       labels:
-        org.opencontainers.image.source: https://github.com/kazetsukaimiko/freedriver-web
+        org.opencontainers.image.source: https://github.com/${IMAGE_OWNER:-kazetsukaimiko}/freedriver-web
     restart: unless-stopped
     environment:
       QUARKUS_OIDC_AUTH_SERVER_URL: https://auth.freedriver.io/realms/freedriver
@@ -152,7 +152,7 @@ services:
         # Deploy writes this from the checkout SHA. Not a secret.
         SOURCE_COMMIT: ${SOURCE_COMMIT:-unknown}
       labels:
-        org.opencontainers.image.source: https://github.com/kazetsukaimiko/freedriver-web
+        org.opencontainers.image.source: https://github.com/${IMAGE_OWNER:-kazetsukaimiko}/freedriver-web
     pull_policy: build
     restart: unless-stopped
     command: start
@@ -239,7 +239,7 @@ services:
       args:
         BUILD_NUMBER: ${BUILD_NUMBER:-1.0.0-SNAPSHOT}
       labels:
-        org.opencontainers.image.source: https://github.com/kazetsukaimiko/freedriver-web
+        org.opencontainers.image.source: https://github.com/${IMAGE_OWNER:-kazetsukaimiko}/freedriver-web
     pull_policy: build
     restart: unless-stopped
     # Twilio Verify credentials (#170), see docs/sms-otp.md.
@@ -352,7 +352,7 @@ services:
     build:
       context: ./observability/docker-logs-proxy
       labels:
-        org.opencontainers.image.source: https://github.com/kazetsukaimiko/freedriver-web
+        org.opencontainers.image.source: https://github.com/${IMAGE_OWNER:-kazetsukaimiko}/freedriver-web
     restart: unless-stopped
     user: "0"
     read_only: true
@@ -403,7 +403,7 @@ services:
       context: .
       dockerfile: mosquitto/Dockerfile
       labels:
-        org.opencontainers.image.source: https://github.com/kazetsukaimiko/freedriver-web
+        org.opencontainers.image.source: https://github.com/${IMAGE_OWNER:-kazetsukaimiko}/freedriver-web
     restart: unless-stopped
     # Host 8883 is the public listener (container 8884, Let's Encrypt).
     # Container 8883 is the internal listener and is not published.
@@ -427,7 +427,7 @@ services:
       context: ./scripts
       dockerfile: mosquitto-cert-sync.Dockerfile
       labels:
-        org.opencontainers.image.source: https://github.com/kazetsukaimiko/freedriver-web
+        org.opencontainers.image.source: https://github.com/${IMAGE_OWNER:-kazetsukaimiko}/freedriver-web
     restart: unless-stopped
     user: "0"
     pid: "service:mosquitto"

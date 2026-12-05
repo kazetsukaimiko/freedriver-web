@@ -31,7 +31,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    if: github.repository == 'kazetsukaimiko/freedriver-web'
+    if: contains(fromJSON('["kazetsukaimiko/freedriver-web","lonewatt/freedriver-web"]'), github.repository)
     permissions:
       contents: read
     steps:
@@ -115,7 +115,7 @@ jobs:
     if: >-
       github.event_name == 'push' &&
       github.ref == 'refs/heads/main' &&
-      github.repository == 'kazetsukaimiko/freedriver-web'
+      contains(fromJSON('["kazetsukaimiko/freedriver-web","lonewatt/freedriver-web"]'), github.repository)
     runs-on: ubuntu-latest
     environment:
       name: github-pages

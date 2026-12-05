@@ -18,7 +18,7 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    if: github.repository == 'kazetsukaimiko/freedriver-web'
+    if: contains(fromJSON('["kazetsukaimiko/freedriver-web","lonewatt/freedriver-web"]'), github.repository)
     permissions:
       contents: read
       packages: write
@@ -110,7 +110,7 @@ jobs:
               -Dfile="${artifact}/target/${artifact}-${VERSION}.jar" \
               -DpomFile="${artifact}/.flattened-pom.xml" \
               -DrepositoryId=github \
-              -Durl="https://maven.pkg.github.com/kazetsukaimiko/freedriver-web"
+              -Durl="https://maven.pkg.github.com/${GITHUB_REPOSITORY}"
           done
           {
             echo "Published \`io.freedriver.sms\` \`${VERSION}\`"

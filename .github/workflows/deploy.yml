@@ -18,10 +18,13 @@ concurrency:
   group: ${{ (github.event_name == 'workflow_dispatch' || contains(toJSON(github.event.commits), 'release-please--branches--')) && 'deploy-freedriver' || format('deploy-skip-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' || contains(toJSON(github.event.commits), 'release-please--branches--') }}
 
+env:
+  IMAGE_OWNER: ${{ github.repository_owner }}
+
 jobs:
   release-merge:
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.repository == 'kazetsukaimiko/freedriver-web'
+    if: github.event_name == 'push' && contains(fromJSON('["kazetsukaimiko/freedriver-web","lonewatt/freedriver-web"]'), github.repository)
     outputs:
       deploy: ${{ steps.gate.outputs.deploy }}
     permissions:
@@ -61,7 +64,7 @@ jobs:
     runs-on: ubuntu-latest
     if: >-
       !cancelled() &&
-      github.repository == 'kazetsukaimiko/freedriver-web' &&
+      contains(fromJSON('["kazetsukaimiko/freedriver-web","lonewatt/freedriver-web"]'), github.repository) &&
       (
         github.event_name == 'workflow_dispatch' ||
         needs.release-merge.outputs.deploy == 'true'
@@ -144,7 +147,7 @@ jobs:
               "config", "--format", "json",
           ]
           cfg = json.loads(subprocess.check_output(cmd, text=True))
-          prefix = "ghcr.io/kazetsukaimiko/freedriver-web/"
+          prefix = f"ghcr.io/{os.environ['IMAGE_OWNER']}/freedriver-web/"
           build_names = []
           images = []
           for name, svc in cfg["services"].items():
@@ -264,10 +267,15 @@ jobs:
             ./ "${DEPLOY_USER}@${DEPLOY_HOST}:${stage_dir}/"
           ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes \
             "${DEPLOY_USER}@${DEPLOY_HOST}" \
-            "bash -s -- $(printf '%q' "$NEW_VERSION") $(printf '%q' "$GITHUB_SHA")" <<'REMOTE'
+            "bash -s -- $(printf '%q' "$NEW_VERSION") $(printf '%q' "$GITHUB_SHA") $(printf '%q' "$IMAGE_OWNER")" <<'REMOTE'
           set -euo pipefail
           build_number="$1"
           source_commit="$2"
+          image_owner="$3"
+          if [[ ! "$image_owner" =~ ^[a-z0-9-]+$ ]]; then
+            echo "image owner is not a lowercase GitHub login"
+            exit 1
+          fi
           if [[ ! "$build_number" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "BUILD_NUMBER is not semver X.Y.Z"
             exit 1
@@ -282,7 +290,7 @@ jobs:
             exit 1
           fi
           umask 077
-          printf 'BUILD_NUMBER=%s\nSOURCE_COMMIT=%s\n' "$build_number" "$source_commit" > .build-number.env
+          printf 'BUILD_NUMBER=%s\nSOURCE_COMMIT=%s\nIMAGE_OWNER=%s\n' "$build_number" "$source_commit" "$image_owner" > .build-number.env
           # pull --policy always refreshes every service image, including tags already on the host.
           sudo -n /usr/bin/docker compose \
             --env-file /opt/freedriver-secrets/.env \
@@ -310,8 +318,13 @@ jobs:
 
           ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes \
             "${DEPLOY_USER}@${DEPLOY_HOST}" \
-            'bash -s' <<'REMOTE'
+            "bash -s -- $(printf '%q' "$IMAGE_OWNER")" <<'REMOTE'
           set -euo pipefail
+          image_owner="$1"
+          if [[ ! "$image_owner" =~ ^[a-z0-9-]+$ ]]; then
+            echo "image owner is not a lowercase GitHub login"
+            exit 1
+          fi
           # The deploy account owns /opt/freedriver-web. Storage directories are prepared on the host.
           for spec in \
             "472:472 /opt/freedriver-storage/grafana" \
@@ -360,7 +373,7 @@ jobs:
           echo "Keycloak provider source commit: ${source_commit}"
           # sudo /usr/bin/docker compose reads BUILD_NUMBER and SOURCE_COMMIT from .build-number.env.
           umask 077
-          printf 'BUILD_NUMBER=%s\nSOURCE_COMMIT=%s\n' "$build_number" "$source_commit" > .build-number.env
+          printf 'BUILD_NUMBER=%s\nSOURCE_COMMIT=%s\nIMAGE_OWNER=%s\n' "$build_number" "$source_commit" "$image_owner" > .build-number.env
           # Starts the stack from the images the previous step pulled.
           sudo -n /usr/bin/docker compose \
             --env-file /opt/freedriver-secrets/.env \

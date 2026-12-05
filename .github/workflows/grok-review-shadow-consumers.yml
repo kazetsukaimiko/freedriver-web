@@ -14,7 +14,7 @@ permissions: {}
 jobs:
   dry-run:
     timeout-minutes: 10
-    if: github.repository == 'kazetsukaimiko/freedriver-web'
+    if: contains(fromJSON('["kazetsukaimiko/freedriver-web","lonewatt/freedriver-web"]'), github.repository)
     runs-on: ubuntu-latest
     permissions:
       actions: read

@@ -9,10 +9,13 @@ permissions:
   contents: read
   packages: write
 
+env:
+  IMAGE_OWNER: ${{ github.repository_owner }}
+
 jobs:
   test:
     runs-on: ubuntu-latest
-    if: github.repository == 'kazetsukaimiko/freedriver-web'
+    if: contains(fromJSON('["kazetsukaimiko/freedriver-web","lonewatt/freedriver-web"]'), github.repository)
     permissions:
       contents: read
       packages: write
@@ -558,7 +561,7 @@ jobs:
 
   webui:
     runs-on: ubuntu-latest
-    if: github.repository == 'kazetsukaimiko/freedriver-web'
+    if: contains(fromJSON('["kazetsukaimiko/freedriver-web","lonewatt/freedriver-web"]'), github.repository)
     permissions:
       contents: read
     steps:
@@ -582,7 +585,7 @@ jobs:
   # Builds the full dashboard image, the cert-sync image, and compose config on the pull request (#116, #118).
   prod-image:
     runs-on: ubuntu-latest
-    if: github.repository == 'kazetsukaimiko/freedriver-web'
+    if: contains(fromJSON('["kazetsukaimiko/freedriver-web","lonewatt/freedriver-web"]'), github.repository)
     permissions:
       contents: read
     steps:
@@ -656,7 +659,7 @@ jobs:
           built = sorted(name for name, svc in base["services"].items() if "build" in svc)
           if built != expect:
               raise SystemExit(f"built services changed: {built}")
-          prefix = "ghcr.io/kazetsukaimiko/freedriver-web/"
+          prefix = f"ghcr.io/{os.environ['IMAGE_OWNER']}/freedriver-web/"
           for name in expect:
               image = prod["services"][name].get("image", "")
               if not image.startswith(prefix) or not image.endswith(":ci"):
@@ -689,7 +692,7 @@ jobs:
 
   keycloak-scaffold:
     runs-on: ubuntu-latest
-    if: github.repository == 'kazetsukaimiko/freedriver-web'
+    if: contains(fromJSON('["kazetsukaimiko/freedriver-web","lonewatt/freedriver-web"]'), github.repository)
     permissions:
       contents: read
     steps:
@@ -707,7 +710,7 @@ jobs:
     runs-on: ubuntu-latest
     # Passing runs on main took 30 to 44 minutes; the freedriver-ios checks (#830) add about 10.
     timeout-minutes: 75
-    if: github.repository == 'kazetsukaimiko/freedriver-web'
+    if: contains(fromJSON('["kazetsukaimiko/freedriver-web","lonewatt/freedriver-web"]'), github.repository)
     permissions:
       contents: read
     steps:
@@ -739,7 +742,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: test
     timeout-minutes: 45
-    if: github.repository == 'kazetsukaimiko/freedriver-web' && github.event_name == 'push'
+    if: contains(fromJSON('["kazetsukaimiko/freedriver-web","lonewatt/freedriver-web"]'), github.repository) && github.event_name == 'push'
     permissions:
       contents: read
       packages: read

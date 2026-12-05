@@ -22,7 +22,7 @@ concurrency:
 jobs:
   label:
     if: >-
-      github.repository == 'kazetsukaimiko/freedriver-web' &&
+      contains(fromJSON('["kazetsukaimiko/freedriver-web","lonewatt/freedriver-web"]'), github.repository) &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
