@@ -3,10 +3,13 @@ package io.freedriver.app.appliances;
 import io.freedriver.app.metrics.IoTimer;
 import io.freedriver.app.metrics.MqttHandlerTimer;
 import io.freedriver.app.mqttlog.HouseMqttLog;
+import io.freedriver.dashboard.commandlists.api.LatestScheduled;
 import io.freedriver.mqtt.MqttConnection;
+import io.freedriver.mqtt.contract.ApplianceCommandList;
 import io.freedriver.mqtt.contract.ApplianceJson;
 import io.freedriver.mqtt.contract.ApplianceSchemas;
 import io.freedriver.mqtt.contract.ApplianceStateMessage;
+import io.freedriver.mqtt.contract.ScheduledCommandsMessage;
 import io.micrometer.core.annotation.Timed;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PreDestroy;
@@ -19,6 +22,7 @@ import jakarta.inject.Inject;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -44,9 +48,14 @@ public class MqttLiveClient {
     private final SubscribedHouses subscriptions;
     private final Instance<MqttConnection> connections;
     private final Event<ApplianceStateRouted> states;
+    private final Event<CommandListRouted> lists;
+    private final Event<ScheduledSnapshotRouted> scheduled;
+    private final LatestScheduled latestScheduled;
     private final MqttHandlerTimer handlers;
     private final ConcurrentHashMap<UUID, Traffic> traffic = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Pending> pending = new ConcurrentHashMap<>();
+    private final Set<UUID> scheduledFollowed = ConcurrentHashMap.newKeySet();
+    private final Set<UUID> scheduledLogged = ConcurrentHashMap.newKeySet();
     private MqttConnection connection;
     private ScheduledExecutorService scheduler;
 
@@ -56,11 +65,17 @@ public class MqttLiveClient {
             SubscribedHouses subscriptions,
             Instance<MqttConnection> connections,
             Event<ApplianceStateRouted> states,
+            Event<CommandListRouted> lists,
+            Event<ScheduledSnapshotRouted> scheduled,
+            LatestScheduled latestScheduled,
             MqttHandlerTimer handlers) {
         this.appliances = appliances;
         this.subscriptions = subscriptions;
         this.connections = connections;
         this.states = states;
+        this.lists = lists;
+        this.scheduled = scheduled;
+        this.latestScheduled = latestScheduled;
         this.handlers = handlers;
     }
 
@@ -78,13 +93,39 @@ public class MqttLiveClient {
         connect();
         connection.subscribe(ApplianceSchemas.appliancesTopic(instanceId), ApplianceSchemas.QOS,
                 handlers.timed(MqttLiveClient.class, this::onBrokerMessage));
+        followScheduled(instanceId);
     }
 
-    /** Stops one house's appliance state. The session stays open for the other houses. */
+    /**
+     * Subscribes to the house's scheduled topic. A refusal is logged once and leaves the appliance
+     * subscription in place. A later refresh calls this again until it succeeds.
+     */
+    synchronized void followScheduled(UUID instanceId) {
+        if (connection == null || scheduledFollowed.contains(instanceId)) {
+            return;
+        }
+        String topic = ApplianceSchemas.scheduledTopic(instanceId);
+        try {
+            connection.subscribe(topic, ApplianceSchemas.QOS,
+                    handlers.timed(MqttLiveClient.class, this::onScheduledMessage));
+            scheduledFollowed.add(instanceId);
+            scheduledLogged.remove(instanceId);
+        } catch (RuntimeException e) {
+            if (scheduledLogged.add(instanceId)) {
+                HouseMqttLog.scheduledRejected(topic, "subscribe-failed");
+            }
+        }
+    }
+
+    /** Stops one house's appliance state and scheduled topic. The session stays open for the other houses. */
     synchronized void unfollow(UUID instanceId) {
         if (connection != null) {
             connection.unsubscribe(ApplianceSchemas.appliancesTopic(instanceId));
+            if (scheduledFollowed.remove(instanceId)) {
+                connection.unsubscribe(ApplianceSchemas.scheduledTopic(instanceId));
+            }
         }
+        scheduledLogged.remove(instanceId);
     }
 
     private void connect() {
@@ -154,6 +195,29 @@ public class MqttLiveClient {
         }, timeoutMs, TimeUnit.MILLISECONDS);
     }
 
+    /**
+     * Publishes one list, QoS 1, not retained. Mock mode hands it to {@link MockAutonomy} and does
+     * not touch the broker. Live commands off, or no session, publishes nothing.
+     */
+    public void publishCommandList(UUID instanceId, ApplianceCommandList list) {
+        if (appliances.mock()) {
+            lists.fire(new CommandListRouted(instanceId, list));
+            return;
+        }
+        if (!appliances.liveCommands() || connection == null) {
+            return;
+        }
+        try {
+            connection.publish(
+                    ApplianceSchemas.commandListsTopic(instanceId),
+                    ApplianceJson.writeCommandList(list).getBytes(StandardCharsets.UTF_8),
+                    ApplianceSchemas.QOS,
+                    false);
+        } catch (RuntimeException e) {
+            HouseMqttLog.commandFailed(list.listId(), instanceId);
+        }
+    }
+
     void onBrokerMessage(String topic, byte[] payload) {
         UUID instanceId = MqttAcl.instanceIdFrom(topic, "appliances");
         if (instanceId == null || !subscriptions.contains(instanceId)) {
@@ -182,6 +246,32 @@ public class MqttLiveClient {
         } catch (RuntimeException e) {
             // A failed store must not end the MQTT callback thread; the next message is handled.
             HouseMqttLog.stateRejected(topic, "store-failed");
+        }
+    }
+
+    void onScheduledMessage(String topic, byte[] payload) {
+        UUID instanceId = MqttAcl.instanceIdFrom(topic, "scheduled");
+        if (instanceId == null || !subscriptions.contains(instanceId)) {
+            HouseMqttLog.scheduledRejected(topic, "unknown-instance");
+            return;
+        }
+        if (payload != null && payload.length > MAX_STATE_BYTES) {
+            HouseMqttLog.scheduledRejected(topic, "size");
+            return;
+        }
+        final ScheduledCommandsMessage message;
+        try {
+            String json = payload == null ? "" : new String(payload, StandardCharsets.UTF_8);
+            message = ApplianceJson.readScheduled(json);
+        } catch (RuntimeException e) {
+            HouseMqttLog.scheduledRejected(topic, "schema");
+            return;
+        }
+        try {
+            latestScheduled.replaceIfNewer(instanceId, message);
+            scheduled.fire(new ScheduledSnapshotRouted(instanceId, message));
+        } catch (RuntimeException e) {
+            HouseMqttLog.scheduledRejected(topic, "store-failed");
         }
     }
 

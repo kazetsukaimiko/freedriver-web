@@ -79,6 +79,8 @@ public class MqttLiveClientTest {
                 Set.of(
                         ApplianceSchemas.appliancesTopic(MockAutonomy.INSTANCE_ID),
                         ApplianceSchemas.appliancesTopic(SILENT),
+                        ApplianceSchemas.scheduledTopic(MockAutonomy.INSTANCE_ID),
+                        ApplianceSchemas.scheduledTopic(SILENT),
                         MetricsTopics.metricsTopic(MockAutonomy.INSTANCE_ID),
                         MetricsTopics.metricsTopic(SILENT)),
                 Set.copyOf(mqtt.subscriptions()));
@@ -271,6 +273,25 @@ public class MqttLiveClientTest {
             Thread.sleep(700);
             assertFalse(logs.all().contains("mqtt command unacknowledged commandId=cmd-log-ack"), logs.all());
             assertTrue(logs.all().contains("user=kaze"), logs.all());
+        }
+    }
+
+    @Test
+    void a_refused_scheduled_subscribe_keeps_the_house_and_logs_once() {
+        UUID house = UUID.fromString("33333333-3333-4333-8333-333333333333");
+        mqtt.failSubscribeSuffix("/scheduled");
+        try (MqttLogCapture logs = MqttLogCapture.open()) {
+            client.follow(house);
+            assertTrue(mqtt.subscriptions().contains(ApplianceSchemas.appliancesTopic(house)));
+            assertFalse(mqtt.subscriptions().contains(ApplianceSchemas.scheduledTopic(house)));
+            assertTrue(mqtt.subscriptions().contains(ApplianceSchemas.appliancesTopic(MockAutonomy.INSTANCE_ID)));
+            client.followScheduled(house);
+            String line = logs.find("subscribe-failed");
+            assertTrue(line.contains(ApplianceSchemas.scheduledTopic(house)), line);
+            assertEquals(1, logs.all().split("subscribe-failed", -1).length - 1);
+        } finally {
+            mqtt.failSubscribeSuffix(null);
+            client.unfollow(house);
         }
     }
 

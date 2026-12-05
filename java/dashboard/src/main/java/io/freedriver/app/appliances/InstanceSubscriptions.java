@@ -97,6 +97,7 @@ public class InstanceSubscriptions {
         }
         for (UUID id : wanted) {
             if (subscribed.contains(id)) {
+                state.followScheduled(id);
                 continue;
             }
             // Accept the house before subscribing, so a retained state message is not refused.

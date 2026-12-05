@@ -441,6 +441,12 @@ class AuthPolicyProdLockTest {
         assertEquals(
                 "/api/account,/api/account/*",
                 prod.getConfigValue("quarkus.http.auth.permission.account.paths").getValue());
+        assertEquals(
+                "authenticated",
+                prod.getConfigValue("quarkus.http.auth.permission.appliance-commands.policy").getValue());
+        assertEquals(
+                "/api/appliance-commands,/api/appliance-commands/*",
+                prod.getConfigValue("quarkus.http.auth.permission.appliance-commands.paths").getValue());
         assertAbsent(prod, "quarkus.oidc.mcp.client-id");
         assertAbsent(prod, "quarkus.http.auth.permission.mcp.paths");
         assertEquals("30", prod.getConfigValue("freedriver.appliances.rate-limit.permits").getValue());

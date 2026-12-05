@@ -71,6 +71,7 @@ class MqttStateWhenCommandsOffTest {
         assertEquals(
                 Set.of(
                         ApplianceSchemas.appliancesTopic(MockAutonomy.INSTANCE_ID),
+                        ApplianceSchemas.scheduledTopic(MockAutonomy.INSTANCE_ID),
                         MetricsTopics.metricsTopic(MockAutonomy.INSTANCE_ID)),
                 Set.copyOf(mqtt.subscriptions()));
         for (String topic : mqtt.subscriptions()) {
