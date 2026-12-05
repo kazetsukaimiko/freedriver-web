@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import http.client
+import io
 import json
 import os
 import ssl
@@ -44,7 +45,8 @@ def die(message: str, code: int = 2) -> None:
     raise SystemExit(code)
 
 
-def lookup_pr(repo: str, sha: str, token: str) -> dict | None:
+def lookup_pr(repo: str, sha: str, token: str, opener=urllib.request.urlopen) -> tuple[dict | None, bool]:
+    """Return the open pull request for this commit, and False when GitHub did not answer the question."""
     request = urllib.request.Request(
         f"https://api.github.com/repos/{repo}/commits/{sha}/pulls",
         headers={
@@ -55,24 +57,21 @@ def lookup_pr(repo: str, sha: str, token: str) -> dict | None:
         },
     )
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with opener(request, timeout=30) as response:
             pulls = json.load(response)
     except urllib.error.HTTPError as error:
         print(f"commit pulls {error.code}", file=sys.stderr)
-        return None
+        return None, False
     except (OSError, http.client.HTTPException, ValueError) as error:
         # The notice still goes out; it only loses the pull request fields.
         print(f"commit pulls {type(error).__name__}", file=sys.stderr)
-        return None
-    return select_open_pr(pulls, sha)
+        return None, False
+    return select_open_pr(pulls, sha), True
 
 
 ACCEPTED = (200, 202)  # 202: saved by the receiver. 200: it already had this delivery id.
 TRANSIENT = (429, 502, 503, 504)
-# Retries stay off until a repeated delivery id has been seen to start no second
-# turn on the live receiver (kazetsukaimiko/hte-tasks#29). Then: RETRY_DELAYS = RETRY_SCHEDULE.
-RETRY_SCHEDULE = (5, 15, 45)
-RETRY_DELAYS: tuple = ()
+RETRY_DELAYS: tuple = (5, 15, 45)
 
 
 def signed_request(url: str, secret: str, delivery: str, body: bytes, timestamp: str) -> urllib.request.Request:
@@ -95,11 +94,16 @@ def signed_request(url: str, secret: str, delivery: str, body: bytes, timestamp:
     )
 
 
-def delivery_id(repo: str, run_id: str, run_attempt: str) -> str:
-    """One id for one notice: a re-run of the sender job repeats it, a re-run of the watched run does not."""
+def delivery_id(repo: str, run_id: str, run_attempt: str, looked_up: bool = True) -> str:
+    """One id for one notice: a re-run of the sender job repeats it, a re-run of the watched run does not.
+
+    A notice sent without an answer to the pull request lookup has its own id, so a later
+    sender re-run that finds the pull request is not dropped as already received.
+    """
     if not (run_id.isdigit() and run_attempt.isdigit()):
         raise ValueError("RUN_ID and RUN_ATTEMPT must be numbers")
-    return f"ci.{repo.split('/')[-1]}.{run_id}.{run_attempt}"
+    suffix = "" if looked_up else ".nopr"
+    return f"ci.{repo.split('/')[-1]}.{run_id}.{run_attempt}{suffix}"
 
 
 def deliver(
@@ -183,7 +187,7 @@ def _self_test_delivery() -> None:
                 return _Answer(status)
             raise urllib.error.HTTPError(url, int(step), "no", None, None)
 
-        result = deliver(url, secret, delivery, body, opener=opener, sleep=waits.append, clock=lambda: next(ticks), delays=(5, 15, 45))
+        result = deliver(url, secret, delivery, body, opener=opener, sleep=waits.append, clock=lambda: next(ticks))
         return result, seen, runs, waits
 
     result, seen, runs, waits = run(["eof-before", "accept"])
@@ -208,6 +212,22 @@ def _self_test_delivery() -> None:
         die("self-test: certificate failure is not retried")
 
 
+def _self_test_lookup() -> None:
+    def unreachable(request, timeout):
+        raise urllib.error.URLError(ssl.SSLEOFError("eof"))
+
+    def refused(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 502, "no", None, None)
+
+    for opener in (unreachable, refused):
+        if lookup_pr("o/name", "abc", "token", opener=opener) != (None, False):
+            die("self-test: a lookup without an answer")
+    if lookup_pr("o/name", "abc", "token", opener=lambda request, timeout: io.BytesIO(b"[]")) != (None, True):
+        die("self-test: a lookup that finds no pull request")
+    if delivery_id("o/name", "12", "1", looked_up=False) != "ci.name.12.1.nopr":
+        die("self-test: delivery id without a lookup answer")
+
+
 def cmd_self_test() -> None:
     if delivery_id("o/name", "12", "1") != "ci.name.12.1" or delivery_id("o/name", "12", "2") == "ci.name.12.1":
         die("self-test: delivery id")
@@ -228,6 +248,7 @@ def cmd_self_test() -> None:
         die("self-test: a merged pull request is not the notice target")
     if select_open_pr([], sha) is not None:
         die("self-test: empty lookup")
+    _self_test_lookup()
     _self_test_delivery()
     print("self-test OK")
 
@@ -240,7 +261,7 @@ def cmd_run() -> None:
 
     repo = os.environ["REPO"]
     sha = os.environ["SHA"]
-    pr = lookup_pr(repo, sha, os.environ["GH_TOKEN"])
+    pr, looked_up = lookup_pr(repo, sha, os.environ["GH_TOKEN"])
     pr_number = None if pr is None else pr.get("number")
     pr_url = None if pr is None else pr.get("html_url")
     user = {} if pr is None else (pr.get("user") or {})
@@ -264,7 +285,7 @@ def cmd_run() -> None:
         },
     }
     body = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode()
-    delivery = delivery_id(repo, os.environ.get("RUN_ID") or "", os.environ.get("RUN_ATTEMPT") or "")
+    delivery = delivery_id(repo, os.environ.get("RUN_ID") or "", os.environ.get("RUN_ATTEMPT") or "", looked_up)
     # Neither value is secret. They match this send to the receiver's receipt, also when it fails.
     sent_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     print(json.dumps({"delivery": delivery, "sentAt": sent_at}), flush=True)
