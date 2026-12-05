@@ -1,8 +1,10 @@
 name: pr-ready-when-green
 
-# After CI, Commitlint, or Grok review succeeds, mark a main-target draft ready and set
-# the manual-review label in the same run (#558). It requests nobody: GitHub requests the
-# code owners. GitHub does not re-enter this workflow via workflow_run.
+# After CI, Commitlint, or Grok review succeeds, or on the readiness schedule,
+# mark a main-target draft ready and set the manual-review label in the same
+# run (#558, #921). The schedule lists open drafts and reads each live head.
+# It requests nobody: GitHub requests the code owners. The token that marks a
+# pull request ready sits outside these workflow_run triggers.
 on:
   workflow_run:
     workflows:
@@ -10,10 +12,12 @@ on:
       - Commitlint
       - Grok review
     types: [completed]
+  schedule:
+    - cron: "7,17,27,37,47,57 * * * *"
 
 jobs:
   ready:
-    if: github.repository == 'kazetsukaimiko/freedriver-web' && github.event.workflow_run.conclusion == 'success'
+    if: github.repository == 'kazetsukaimiko/freedriver-web' && (github.event_name == 'schedule' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -31,4 +35,5 @@ jobs:
           REPO: ${{ github.repository }}
           SHA: ${{ github.event.workflow_run.head_sha }}
           RUN_EVENT: ${{ github.event.workflow_run.event }}
+          EVENT_NAME: ${{ github.event_name }}
         run: python3 .github/scripts/pr_ready_when_green.py
