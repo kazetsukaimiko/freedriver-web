@@ -19,33 +19,53 @@ public class CommandListAudit {
         log.info(line(event));
     }
 
-    /** The one line a log file holds. */
+    /** The one line a log file holds. Appliance and id are quoted so a name cannot add fields. */
     public static String line(ListEvent event) {
         String subject = event.subject() == null ? "" : event.subject();
         return "audit command-list when=%s instance=%s appliance=%s id=%s result=%s subject=%s"
                 .formatted(
-                        clean(String.valueOf(event.when())),
-                        clean(String.valueOf(event.instanceId())),
-                        clean(event.applianceName()),
-                        clean(event.id()),
-                        clean(event.result()),
-                        clean(subject));
+                        plain(String.valueOf(event.when())),
+                        plain(String.valueOf(event.instanceId())),
+                        quote(event.applianceName()),
+                        quote(event.id()),
+                        plain(event.result()),
+                        plain(subject));
     }
 
-    /** Drops CR, LF and tab, and keeps the line short. A blank value stays empty. */
-    static String clean(String value) {
-        if (value == null || value.isBlank()) {
+    /** A quoted value. Quote, backslash, CR, LF and tab are escaped, not deleted. */
+    static String quote(String value) {
+        return "\"" + escape(value) + "\"";
+    }
+
+    /**
+     * Escapes characters that would break one log line. Other characters stay, including spaces.
+     * The encoded text is capped at 160 characters and never ends on a cut escape.
+     */
+    static String escape(String value) {
+        if (value == null || value.isEmpty()) {
             return "";
         }
-        StringBuilder out = new StringBuilder(Math.min(value.length(), 160));
-        for (int i = 0; i < value.length() && out.length() < 160; i++) {
-            char c = value.charAt(i);
-            if (c == '\r' || c == '\n' || c == '\t') {
-                continue;
+        StringBuilder out = new StringBuilder(Math.min(value.length() + 8, 160));
+        for (int i = 0; i < value.length(); i++) {
+            String encoded = switch (value.charAt(i)) {
+                case '\\' -> "\\\\";
+                case '"' -> "\\\"";
+                case '\r' -> "\\r";
+                case '\n' -> "\\n";
+                case '\t' -> "\\t";
+                default -> String.valueOf(value.charAt(i));
+            };
+            if (out.length() + encoded.length() > 160) {
+                break;
             }
-            out.append(c);
+            out.append(encoded);
         }
-        return out.toString().strip();
+        return out.toString();
+    }
+
+    /** An unquoted field. Controls are escaped so they cannot open a second record. */
+    static String plain(String value) {
+        return escape(value);
     }
 
     public record ListEvent(

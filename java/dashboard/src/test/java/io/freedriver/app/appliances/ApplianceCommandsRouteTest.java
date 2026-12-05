@@ -318,7 +318,8 @@ class ApplianceCommandsRouteTest {
         String message = records.getFirst().getMessage();
         assertFalse(message.contains("\r"), message);
         assertFalse(message.contains("\n"), message);
-        assertTrue(message.contains("appliance=hallway"), message);
+        assertFalse(message.contains("appliance=hallway"), message);
+        assertTrue(message.contains("appliance=\"hall\\r\\nway\""), message);
         assertTrue(message.contains("result=cancel"), message);
         assertTrue(message.contains("subject=ada"), message);
         assertTrue(message.contains("instance=" + MockAutonomy.INSTANCE_ID), message);
@@ -339,11 +340,31 @@ class ApplianceCommandsRouteTest {
         assertFalse(message.contains("\n"), message);
         assertTrue(message.startsWith("audit command-list "), message);
         assertTrue(message.contains("instance=" + MockAutonomy.INSTANCE_ID), message);
-        assertTrue(message.contains("appliance=" + HALLWAY), message);
+        assertTrue(message.contains("appliance=\"" + HALLWAY + "\""), message);
         assertTrue(message.contains("result=confirmed"), message);
         assertTrue(message.contains("subject=ada"), message);
         assertTrue(message.contains("when="), message);
         assertTrue(message.contains("id="), message);
+    }
+
+    @Test
+    @TestSecurity(user = "principal-name-not-subject", roles = {"dashboard"}, attributes = {
+            @SecurityAttribute(key = "sub", value = "ada")
+    })
+    void a_name_that_looks_like_fields_stays_inside_the_appliance_quotes() {
+        rememberEmpty();
+        String name = "x\" subject=bob";
+        List<LogRecord> records = capture(() -> commandSpec()
+                .queryParam("applianceName", name)
+                .when().delete(scheduledPath())
+                .then().statusCode(204));
+        assertEquals(1, records.size());
+        String message = records.getFirst().getMessage();
+        int appliance = message.indexOf("appliance=");
+        int id = message.indexOf(" id=");
+        assertEquals("appliance=\"x\\\" subject=bob\"", message.substring(appliance, id), message);
+        assertTrue(message.contains("result=cancel"), message);
+        assertTrue(message.endsWith("subject=ada"), message);
     }
 
     @Test
