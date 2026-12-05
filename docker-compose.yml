@@ -40,6 +40,8 @@ services:
       FREEDRIVER_APPLIANCES_LIVE_COMMANDS: "true"
       # Keycloak admin API on the compose network. The public issuer stays QUARKUS_OIDC_AUTH_SERVER_URL.
       FREEDRIVER_KEYCLOAK_ADMIN_URL: http://keycloak:8080
+      # App bearer tenant stays off until TechOps records a pass on the live realm check.
+      FREEDRIVER_APP_TENANT_ENABLED: ${FREEDRIVER_APP_TENANT_ENABLED:-false}
     # Invite service account (#172) and instances admin client (#319).
     # The provision script writes these files. Do not also interpolate
     # FREEDRIVER_INVITE_CLIENT_SECRET, FREEDRIVER_INSTANCES_CLIENT_SECRET, or

@@ -55,6 +55,10 @@ class BffSessionLockTest {
         assertTrue(properties.contains("quarkus.http.auth.permission.mcp-ops.policy=authenticated"));
         assertTrue(properties.contains("quarkus.http.auth.permission.account.paths=/api/account,/api/account/*"));
         assertTrue(properties.contains("quarkus.http.auth.permission.account.policy=authenticated"));
+        assertTrue(properties.contains("quarkus.http.auth.permission.me.paths=/api/me,/api/me/*"));
+        assertTrue(properties.contains("quarkus.http.auth.permission.me.policy=authenticated"));
+        assertTrue(properties.contains("quarkus.oidc.app.tenant-enabled=${FREEDRIVER_APP_TENANT_ENABLED:false}"));
+        assertFalse(properties.contains("quarkus.oidc.app.token.required-claims.azp"));
         // /autonomy/mcp is the autonomy-mcp process; the dashboard has no MCP tenant or permission.
         assertFalse(properties.contains("quarkus.oidc.mcp."));
         assertFalse(properties.contains("quarkus.http.auth.permission.mcp."));
@@ -67,6 +71,9 @@ class BffSessionLockTest {
         assertTrue(properties.contains(
                 "\n%prod.freedriver.instances.client-secret=${FREEDRIVER_INSTANCES_CLIENT_SECRET:}\n"));
         String compose = Files.readString(Path.of("../../docker-compose.yml"));
+        assertTrue(compose.contains("FREEDRIVER_APP_TENANT_ENABLED: ${FREEDRIVER_APP_TENANT_ENABLED:-false}"));
+        assertFalse(compose.contains("FREEDRIVER_APP_TENANT_ENABLED: \"true\""));
+        assertFalse(compose.contains("FREEDRIVER_APP_TENANT_ENABLED: true"));
         assertTrue(compose.contains("path: /opt/freedriver-secrets/keycloak-freedriver-invite.env"));
         assertTrue(compose.contains("path: /opt/freedriver-secrets/keycloak-freedriver-instances.env"));
         assertTrue(compose.contains("required: false"));

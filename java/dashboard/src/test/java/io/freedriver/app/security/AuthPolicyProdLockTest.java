@@ -106,6 +106,10 @@ class AuthPolicyProdLockTest {
         hostile.put("quarkus.oidc.*.tenant-enabled", "false");
         hostile.put("quarkus.oidc.backdoor.tenant-enabled", "false");
         hostile.put("quarkus.oidc.evil.tenant-enabled", "true");
+        hostile.put("quarkus.oidc.app.tenant-enabled", "true");
+        hostile.put("QUARKUS_OIDC_APP_TENANT_ENABLED", "true");
+        hostile.put("quarkus.http.auth.permission.me.policy", "permit");
+        hostile.put("quarkus.http.auth.permission.me.paths", "/api/appliances/*");
         hostile.put("quarkus.http.auth.permission.appliances.enabled", "false");
         hostile.put("quarkus.http.auth.permission.appliances.policy", "permit");
         hostile.put("quarkus.http.auth.permission.appliances.shared", "true");
@@ -378,6 +382,9 @@ class AuthPolicyProdLockTest {
         values.put("quarkus.oidc.*.tenant-enabled", "false");
         values.put("quarkus.oidc.backdoor.tenant-enabled", "false");
         values.put("quarkus.oidc.evil.tenant-enabled", "true");
+        values.put("quarkus.oidc.app.tenant-enabled", "true");
+        values.put("quarkus.http.auth.permission.me.policy", "permit");
+        values.put("quarkus.http.auth.permission.me.paths", "/api/appliances/*");
         values.put("quarkus.oidc.evil.auth-server-url", "https://evil.example");
         values.put("quarkus.oidc.evil.tenant-paths", "/login");
         values.put("quarkus.http.auth.permission.appliances.shared", "true");
@@ -441,6 +448,21 @@ class AuthPolicyProdLockTest {
         assertEquals(
                 "/api/account,/api/account/*",
                 prod.getConfigValue("quarkus.http.auth.permission.account.paths").getValue());
+        assertEquals(
+                "authenticated",
+                prod.getConfigValue("quarkus.http.auth.permission.me.policy").getValue());
+        assertEquals(
+                "/api/me,/api/me/*",
+                prod.getConfigValue("quarkus.http.auth.permission.me.paths").getValue());
+        assertEquals(
+                AuthPolicyConfigSource.RESOURCE,
+                prod.getConfigValue("quarkus.http.auth.permission.me.policy").getConfigSourceName());
+        ConfigValue appTenant = prod.getConfigValue("quarkus.oidc.app.tenant-enabled");
+        assertEquals("${FREEDRIVER_APP_TENANT_ENABLED:false}", appTenant.getRawValue());
+        assertEquals("false", appTenant.getValue());
+        assertEquals(AuthPolicyConfigSource.RESOURCE, appTenant.getConfigSourceName());
+        assertFalse(appTenant.hasProblems());
+        assertAbsent(prod, "quarkus.oidc.app.token.required-claims.azp");
         assertEquals(
                 "authenticated",
                 prod.getConfigValue("quarkus.http.auth.permission.appliance-commands.policy").getValue());
@@ -522,6 +544,43 @@ class AuthPolicyProdLockTest {
     }
 
     @Test
+    void app_tenant_enables_only_from_freedriver_app_tenant_enabled() {
+        String flag = "FREEDRIVER_APP_TENANT_ENABLED";
+        String mapped = "quarkus.oidc.app.tenant-enabled";
+        String envName = "QUARKUS_OIDC_APP_TENANT_ENABLED";
+        String previousFlag = System.getProperty(flag);
+        String previousMapped = System.getProperty(mapped);
+        String previousEnvName = System.getProperty(envName);
+        LaunchMode previous = LaunchMode.current();
+        LaunchMode.set(LaunchMode.NORMAL);
+        try {
+            System.setProperty(mapped, "true");
+            System.setProperty(envName, "true");
+            System.clearProperty(flag);
+            SmallRyeConfig ignored = prodConfig();
+            assertEquals("false", ignored.getConfigValue(mapped).getValue());
+            assertEquals("${FREEDRIVER_APP_TENANT_ENABLED:false}", ignored.getConfigValue(mapped).getRawValue());
+            System.setProperty(flag, "true");
+            assertEquals("true", prodConfig().getConfigValue(mapped).getValue());
+            System.setProperty(flag, "false");
+            assertEquals("false", prodConfig().getConfigValue(mapped).getValue());
+        } finally {
+            LaunchMode.set(previous);
+            restore(flag, previousFlag);
+            restore(mapped, previousMapped);
+            restore(envName, previousEnvName);
+        }
+    }
+
+    private static void restore(String key, String previous) {
+        if (previous == null) {
+            System.clearProperty(key);
+        } else {
+            System.setProperty(key, previous);
+        }
+    }
+
+    @Test
     void prod_secret_stays_an_expression_and_fails_closed_when_unset() {
         String key = "QUARKUS_OIDC_CREDENTIALS_SECRET";
         if (System.getenv(key) != null || System.getProperty(key) != null) {
@@ -589,13 +648,17 @@ class AuthPolicyProdLockTest {
                     || "quarkus.oidc.*.tenant-enabled".equals(name)
                     || "quarkus.oidc.backdoor.tenant-enabled".equals(name)
                     || "quarkus.oidc.evil.tenant-enabled".equals(name)
+                    || "quarkus.oidc.app.tenant-enabled".equals(name)
+                    || "quarkus.http.auth.permission.me.policy".equals(name)
+                    || "quarkus.http.auth.permission.me.paths".equals(name)
                     || "quarkus.http.auth.permission.mcp-ops.policy".equals(name)
                     || "quarkus.http.auth.permission.account.policy".equals(name)
                     || "quarkus.oidc.credentials.secret".equals(name)
                     || "freedriver.appliances.rate-limit.permits".equals(name)
                     || "freedriver.appliances.rate-limit.window".equals(name)
                     || "freedriver.scheduled-switches.max-pending".equals(name)) {
-                String replacement = "quarkus.oidc.evil.tenant-enabled".equals(name) ? "true"
+                String replacement = "quarkus.oidc.evil.tenant-enabled".equals(name)
+                        || "quarkus.oidc.app.tenant-enabled".equals(name) ? "true"
                         : "quarkus.oidc.enabled".equals(name) || name.endsWith("tenant-enabled")
                         || name.endsWith(".enabled") ? "false"
                         : name.endsWith(".permits") || "freedriver.scheduled-switches.max-pending".equals(name) ? "100000"
