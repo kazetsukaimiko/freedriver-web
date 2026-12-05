@@ -1,0 +1,13 @@
+{
+  "freeform": "Line with trailing spaces   \nSecond",
+  "brief_present": true,
+  "marker": "30a3bb1741182b9e",
+  "stale": false,
+  "criteria": [
+    "keep trailing spaces",
+    "next"
+  ],
+  "fingerprint": "30a3bb1741182b9e",
+  "criteria_digest": "2af3e9835b1430646450eab429ceef98ddeec2e91e6c7fc82ac71aadf5937e13",
+  "marker_revision": "30a3bb1741182b9e"
+}

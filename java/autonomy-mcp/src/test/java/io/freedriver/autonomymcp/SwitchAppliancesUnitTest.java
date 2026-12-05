@@ -1,7 +1,7 @@
 package io.freedriver.autonomymcp;
 
 import io.freedriver.mcp.DeclaredToolArguments;
-import io.freedriver.ratelimit.MemoryHitWindow;
+import io.freedriver.ratelimit.testing.MemoryHitWindow;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import org.junit.jupiter.api.Test;

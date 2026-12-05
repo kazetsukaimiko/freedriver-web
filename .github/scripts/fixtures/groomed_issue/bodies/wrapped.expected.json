@@ -1,0 +1,12 @@
+{
+  "freeform": "Wrapped freeform",
+  "brief_present": true,
+  "marker": "ddd69b7896ca6bfc",
+  "stale": false,
+  "criteria": [
+    "alpha beta"
+  ],
+  "fingerprint": "ddd69b7896ca6bfc",
+  "criteria_digest": "1a989ea86150171c687b0727f218eedbb94c4665a7da9b0add1bf5de607f2bf1",
+  "marker_revision": "ddd69b7896ca6bfc"
+}

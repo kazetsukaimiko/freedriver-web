@@ -1,0 +1,35 @@
+{
+  "previous": {
+    "version": "grooming-evaluation-v1",
+    "repository": "kazetsukaimiko/freedriver-web",
+    "pr_number": 12,
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "issue_repository": "kazetsukaimiko/freedriver-web",
+    "issue_node_id": "I_kwDOExample",
+    "issue_number": 894,
+    "eligibility": "Todo",
+    "criteria_digest": null,
+    "grooming_revision": "0000000000000000",
+    "result": "failure",
+    "reason": "stale_brief",
+    "run_id": 10,
+    "run_attempt": 1
+  },
+  "current": {
+    "version": "grooming-evaluation-v1",
+    "repository": "kazetsukaimiko/freedriver-web",
+    "pr_number": 12,
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "issue_repository": "kazetsukaimiko/freedriver-web",
+    "issue_node_id": "I_kwDOExample",
+    "issue_number": 894,
+    "eligibility": "Todo",
+    "criteria_digest": null,
+    "grooming_revision": "c27436577e0b9570",
+    "result": "failure",
+    "reason": "stale_brief",
+    "run_id": 10,
+    "run_attempt": 1
+  },
+  "published_reason": "stale_brief"
+}

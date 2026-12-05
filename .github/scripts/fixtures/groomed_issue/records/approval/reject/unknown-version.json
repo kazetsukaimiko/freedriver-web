@@ -1,0 +1,10 @@
+{
+  "record": {
+    "version": "grooming-approval-v0",
+    "repository": "kazetsukaimiko/freedriver-web",
+    "issue_node_id": "I_kwDOExample",
+    "issue_number": 894,
+    "criteria_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "grooming_revision": "c27436577e0b9570"
+  }
+}

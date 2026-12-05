@@ -1,0 +1,12 @@
+{
+  "freeform": "Current freeform",
+  "brief_present": true,
+  "marker": "0000000000000000",
+  "stale": true,
+  "criteria": [
+    "one"
+  ],
+  "fingerprint": "c8decd7d79f36e00",
+  "criteria_digest": "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed",
+  "marker_revision": "0000000000000000"
+}

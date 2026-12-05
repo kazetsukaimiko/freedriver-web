@@ -1,0 +1,35 @@
+{
+  "previous": {
+    "version": "grooming-evaluation-v1",
+    "repository": "kazetsukaimiko/freedriver-web",
+    "pr_number": 12,
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "issue_repository": null,
+    "issue_node_id": null,
+    "issue_number": null,
+    "eligibility": null,
+    "criteria_digest": null,
+    "grooming_revision": null,
+    "result": "failure",
+    "reason": "no_reference",
+    "run_id": 10,
+    "run_attempt": 1
+  },
+  "current": {
+    "version": "grooming-evaluation-v1",
+    "repository": "kazetsukaimiko/freedriver-web",
+    "pr_number": 12,
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "issue_repository": null,
+    "issue_node_id": null,
+    "issue_number": null,
+    "eligibility": null,
+    "criteria_digest": null,
+    "grooming_revision": null,
+    "result": "success",
+    "reason": "ok",
+    "run_id": 10,
+    "run_attempt": 1
+  },
+  "published_reason": "ok"
+}
