@@ -52,7 +52,7 @@ public class CsrfFilter implements ContainerRequestFilter, ContainerResponseFilt
 
     @Override
     public void filter(ContainerRequestContext request) {
-        if (!"POST".equalsIgnoreCase(request.getMethod()) || !commandPath(path(request))) {
+        if (!guarded(request)) {
             return;
         }
         if (!commandCaller()) {
@@ -117,6 +117,20 @@ public class CsrfFilter implements ContainerRequestFilter, ContainerResponseFilt
             path = path.substring(1);
         }
         return path;
+    }
+
+    private static boolean guarded(ContainerRequestContext request) {
+        String method = request.getMethod();
+        String path = path(request);
+        if ("POST".equalsIgnoreCase(method) && commandPath(path)) {
+            return true;
+        }
+        return applianceCommands(path)
+                && ("POST".equalsIgnoreCase(method) || "DELETE".equalsIgnoreCase(method));
+    }
+
+    private static boolean applianceCommands(String path) {
+        return "api/appliance-commands".equals(path) || path.startsWith("api/appliance-commands/");
     }
 
     private static boolean commandPath(String path) {

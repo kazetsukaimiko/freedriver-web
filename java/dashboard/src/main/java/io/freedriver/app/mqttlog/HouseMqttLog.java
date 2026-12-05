@@ -94,6 +94,11 @@ public final class HouseMqttLog {
                 + " timeoutMs=" + timeoutMs);
     }
 
+    public static void scheduledRejected(String topic, String reason) {
+        warn("mqtt scheduled rejected topic=" + MqttLog.oneLine(topic, "-")
+                + " reason=" + MqttLog.oneLine(reason, "rejected"));
+    }
+
     public static void commandFailed(String commandId, java.util.UUID instanceId) {
         warn("mqtt command failed commandId=" + MqttLog.oneLine(commandId, "-")
                 + " instance=" + MqttLog.oneLine(String.valueOf(instanceId), "-")

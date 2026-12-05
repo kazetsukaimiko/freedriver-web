@@ -29,15 +29,21 @@ public final class MqttAcl {
         if (identity == Identity.API && isCommandsTopic(topic)) {
             return !retain;
         }
+        if (identity == Identity.API && isCommandListsTopic(topic)) {
+            return !retain;
+        }
+        if (identity == Identity.AUTONOMY && isScheduledTopic(topic)) {
+            return !retain;
+        }
         return false;
     }
 
     public static boolean canSubscribe(Identity identity, String topic) {
         if (identity == Identity.AUTONOMY) {
-            return isCommandsTopic(topic);
+            return isCommandsTopic(topic) || isCommandListsTopic(topic);
         }
         if (identity == Identity.API) {
-            return isAppliancesTopic(topic) || isMetricsTopic(topic);
+            return isAppliancesTopic(topic) || isMetricsTopic(topic) || isScheduledTopic(topic);
         }
         return false;
     }
@@ -52,6 +58,14 @@ public final class MqttAcl {
 
     static boolean isMetricsTopic(String topic) {
         return instanceIdFrom(topic, "metrics") != null;
+    }
+
+    static boolean isCommandListsTopic(String topic) {
+        return instanceIdFrom(topic, "command-lists") != null;
+    }
+
+    static boolean isScheduledTopic(String topic) {
+        return instanceIdFrom(topic, "scheduled") != null;
     }
 
     public static UUID instanceIdFrom(String topic, String lastSegment) {
