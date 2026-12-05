@@ -1,9 +1,9 @@
 package io.freedriver.app.security;
 
+import io.quarkus.oidc.runtime.OidcUtils;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 
 /** Path and bearer choice for the one tenant resolver. No second resolver bean. */
 class AppTenantResolutionTest {
@@ -12,15 +12,18 @@ class AppTenantResolutionTest {
     void bearer_on_me_is_app_only_while_the_tenant_is_on() {
         assertEquals("app", InternalTenant.tenantId(true, "Bearer token", "/api/me"));
         assertEquals("app", InternalTenant.tenantId(true, "Bearer token", "/api/me/tenant-probe"));
-        assertNull(InternalTenant.tenantId(false, "Bearer token", "/api/me"));
-        assertNull(InternalTenant.tenantId(false, "Bearer token", "/api/me/tenant-probe"));
+        assertEquals(OidcUtils.DEFAULT_TENANT_ID, InternalTenant.tenantId(false, "Bearer token", "/api/me"));
+        assertEquals(OidcUtils.DEFAULT_TENANT_ID, InternalTenant.tenantId(false, "Bearer token", "/api/me/tenant-probe"));
     }
 
     @Test
     void a_request_without_a_bearer_stays_on_the_default_tenant() {
-        assertNull(InternalTenant.tenantId(true, null, "/api/me"));
-        assertNull(InternalTenant.tenantId(true, "", "/api/me/tenant-probe"));
-        assertNull(InternalTenant.tenantId(true, "Basic abc", "/api/me"));
+        assertEquals(OidcUtils.DEFAULT_TENANT_ID, InternalTenant.tenantId(true, null, "/api/me"));
+        assertEquals(OidcUtils.DEFAULT_TENANT_ID, InternalTenant.tenantId(true, "", "/api/me/tenant-probe"));
+        assertEquals(OidcUtils.DEFAULT_TENANT_ID, InternalTenant.tenantId(true, "Basic abc", "/api/me"));
+        assertEquals(OidcUtils.DEFAULT_TENANT_ID, InternalTenant.tenantId(true, null, "/api/account/app"));
+        assertEquals(OidcUtils.DEFAULT_TENANT_ID, InternalTenant.tenantId(false, null, "/api/changelog/internal"));
+        assertEquals(OidcUtils.DEFAULT_TENANT_ID, InternalTenant.tenantId(true, null, null));
     }
 
     @Test
@@ -29,7 +32,8 @@ class AppTenantResolutionTest {
         assertEquals("internal", InternalTenant.tenantId(true, "Bearer token", "/api/appliances"));
         assertEquals("internal", InternalTenant.tenantId(true, "Bearer token", "/api/appliance-commands"));
         assertEquals("internal", InternalTenant.tenantId(false, "Bearer token", "/api/mcp/appliances"));
-        assertNull(InternalTenant.tenantId(true, "Bearer token", "/api/hello"));
-        assertNull(InternalTenant.tenantId(true, "Bearer token", "/api/metrics"));
+        assertEquals(OidcUtils.DEFAULT_TENANT_ID, InternalTenant.tenantId(true, "Bearer token", "/api/hello"));
+        assertEquals(OidcUtils.DEFAULT_TENANT_ID, InternalTenant.tenantId(true, "Bearer token", "/api/hello/app"));
+        assertEquals(OidcUtils.DEFAULT_TENANT_ID, InternalTenant.tenantId(true, "Bearer token", "/api/metrics"));
     }
 }

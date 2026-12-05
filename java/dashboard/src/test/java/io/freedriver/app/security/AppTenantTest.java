@@ -91,6 +91,24 @@ class AppTenantTest {
     }
 
     @Test
+    void a_path_ending_app_or_internal_without_a_bearer_stays_on_cookie_sign_in() {
+        cookieSignIn("/api/account/app");
+        cookieSignIn("/api/account/internal");
+        cookieSignIn("/api/changelog/app");
+        cookieSignIn("/api/changelog/internal");
+        cookieSignIn("/api/me/app");
+    }
+
+    @Test
+    void a_bearer_on_hello_app_is_still_401() {
+        given().header("Authorization", "Bearer not-a-jwt")
+                .when().get("/api/hello/app")
+                .then()
+                .statusCode(401)
+                .body(is("{}"));
+    }
+
+    @Test
     void a_request_without_a_bearer_stays_on_cookie_sign_in() {
         given().header("X-Requested-With", "JavaScript")
                 .redirects().follow(false)
@@ -99,6 +117,18 @@ class AppTenantTest {
                 .statusCode(499);
         given().redirects().follow(false)
                 .when().get(PROBE)
+                .then()
+                .statusCode(302);
+    }
+
+    private static void cookieSignIn(String path) {
+        given().header("X-Requested-With", "JavaScript")
+                .redirects().follow(false)
+                .when().get(path)
+                .then()
+                .statusCode(499);
+        given().redirects().follow(false)
+                .when().get(path)
                 .then()
                 .statusCode(302);
     }
