@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.11.0](https://github.com/kazetsukaimiko/freedriver-web/compare/v1.10.0...v1.11.0) (2026-12-05)
+
+
+### Features
+
+* **dashboard:** add the command-list store and strict reader ([#931](https://github.com/kazetsukaimiko/freedriver-web/issues/931)) ([52c3e79](https://github.com/kazetsukaimiko/freedriver-web/commit/52c3e7938228f29c31970600eee2c1b31780a709))
+
+
+### Refactors
+
+* **ci:** move MemoryHitWindow into io.freedriver.ratelimit.testing ([#928](https://github.com/kazetsukaimiko/freedriver-web/issues/928)) ([1acd349](https://github.com/kazetsukaimiko/freedriver-web/commit/1acd3495b7367ae5b182dd8d4b17f92eb9f84a40)), closes [#927](https://github.com/kazetsukaimiko/freedriver-web/issues/927)
+
 ## [1.10.0](https://github.com/kazetsukaimiko/freedriver-web/compare/v1.9.0...v1.10.0) (2026-11-27)
 
 
