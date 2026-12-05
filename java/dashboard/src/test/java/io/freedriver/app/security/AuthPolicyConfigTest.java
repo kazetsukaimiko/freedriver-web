@@ -52,6 +52,10 @@ class AuthPolicyConfigTest {
         assertTrue(auth.contains("quarkus.http.auth.permission.mcp-ops.policy=authenticated"));
         assertTrue(auth.contains("quarkus.http.auth.permission.account.paths=/api/account,/api/account/*"));
         assertTrue(auth.contains("quarkus.http.auth.permission.account.policy=authenticated"));
+        assertTrue(auth.contains("quarkus.http.auth.permission.me.paths=/api/me,/api/me/*"));
+        assertTrue(auth.contains("quarkus.http.auth.permission.me.policy=authenticated"));
+        assertTrue(auth.contains("quarkus.oidc.app.tenant-enabled=${FREEDRIVER_APP_TENANT_ENABLED:false}"));
+        assertFalse(auth.contains("quarkus.oidc.app.token.required-claims.azp"));
         assertFalse(auth.contains("quarkus.oidc.mcp."));
         assertFalse(auth.contains("quarkus.http.auth.permission.mcp."));
         assertTrue(auth.contains("freedriver.instances.client-id=freedriver-instances"));
@@ -106,6 +110,11 @@ class AuthPolicyConfigTest {
                 "/api/account,/api/account/*",
                 config.getValue("quarkus.http.auth.permission.account.paths", String.class));
         assertEquals("authenticated", config.getValue("quarkus.http.auth.permission.account.policy", String.class));
+        assertEquals(
+                "/api/me,/api/me/*",
+                config.getValue("quarkus.http.auth.permission.me.paths", String.class));
+        assertEquals("authenticated", config.getValue("quarkus.http.auth.permission.me.policy", String.class));
+        assertEquals("false", config.getValue("quarkus.oidc.app.tenant-enabled", String.class));
         assertTrue(config.getOptionalValue("quarkus.oidc.mcp.client-id", String.class).isEmpty());
         assertTrue(config.getOptionalValue("quarkus.http.auth.permission.mcp.paths", String.class).isEmpty());
         assertEquals("freedriver-instances", config.getValue("freedriver.instances.client-id", String.class));
