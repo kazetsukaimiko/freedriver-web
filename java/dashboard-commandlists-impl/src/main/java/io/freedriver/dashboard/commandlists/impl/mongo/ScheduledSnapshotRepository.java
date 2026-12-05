@@ -64,9 +64,4 @@ public class ScheduledSnapshotRepository implements PanacheMongoRepositoryBase<S
         return findByIdOptional(instanceId.toString()).map(ScheduledSnapshotDocument::message);
     }
 
-    /** Documents whose {@code _id} is this instance id. The key is unique, so the count is 0 or 1. */
-    public long documents(UUID instanceId) {
-        Objects.requireNonNull(instanceId, "instanceId");
-        return mongoCollection().countDocuments(eq("_id", instanceId.toString()));
-    }
 }

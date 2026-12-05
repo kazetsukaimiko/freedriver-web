@@ -11,45 +11,52 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.module.SimpleModule;
 import io.freedriver.dashboard.model.api.ApplianceCommandListRequest;
 import io.freedriver.mqtt.contract.ApplianceSchemas;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.validation.ConstraintViolation;
-import jakarta.validation.Validation;
-import jakarta.validation.Validator;
+import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.Priorities;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.MultivaluedMap;
+import jakarta.ws.rs.ext.MessageBodyReader;
+import jakarta.ws.rs.ext.Provider;
 
 import java.io.InputStream;
+import java.lang.annotation.Annotation;
+import java.lang.reflect.Type;
 import java.time.Duration;
 import java.time.format.DateTimeParseException;
-import java.util.Objects;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * Reads a list POST body the way {@code ApplianceJson} reads a command list: scalar coercion off,
  * unknown properties fail, and {@code delay} is a JSON string parsed with {@link Duration#parse}.
- * Bean Validation then applies the #755 limits. A refusal is {@link InvalidCommandListException}.
+ * The #755 limits stay on the route's {@code @Valid}. A body this reader refuses is a
+ * {@link BadRequestException}.
  */
+@Provider
 @ApplicationScoped
-public class JacksonCommandListReader {
+@Consumes(MediaType.APPLICATION_JSON)
+@Priority(Priorities.ENTITY_CODER - 1)
+public class JacksonCommandListReader implements MessageBodyReader<ApplianceCommandListRequest> {
 
     private static final ObjectMapper JSON = mapper();
-    private static final Validator VALIDATOR = Validation.buildDefaultValidatorFactory().getValidator();
 
-    public ApplianceCommandListRequest read(InputStream json) {
-        Objects.requireNonNull(json, "json");
+    @Override
+    public boolean isReadable(Class<?> type, Type genericType, Annotation[] annotations, MediaType mediaType) {
+        return type == ApplianceCommandListRequest.class;
+    }
+
+    @Override
+    public ApplianceCommandListRequest readFrom(Class<ApplianceCommandListRequest> type, Type genericType,
+                                                Annotation[] annotations, MediaType mediaType,
+                                                MultivaluedMap<String, String> httpHeaders,
+                                                InputStream entityStream) {
         try {
-            ApplianceCommandListRequest parsed = JSON.readValue(json, ApplianceCommandListRequest.class);
-            Set<ConstraintViolation<ApplianceCommandListRequest>> violations = VALIDATOR.validate(parsed);
-            if (!violations.isEmpty()) {
-                String detail = violations.stream()
-                        .map(violation -> violation.getPropertyPath() + " " + violation.getMessage())
-                        .collect(Collectors.joining("; "));
-                throw new InvalidCommandListException(detail);
-            }
-            return parsed;
-        } catch (InvalidCommandListException ex) {
+            return JSON.readValue(entityStream, ApplianceCommandListRequest.class);
+        } catch (BadRequestException ex) {
             throw ex;
         } catch (Exception ex) {
-            throw new InvalidCommandListException(ex.getMessage(), ex);
+            throw new BadRequestException(ex.getMessage(), ex);
         }
     }
 

@@ -11,6 +11,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 
+import static com.mongodb.client.model.Filters.eq;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -38,11 +39,11 @@ class MongoLatestScheduledTest {
 
         assertTrue(scheduled.replaceIfNewer(house, newer));
         assertEquals(newer, scheduled.latest(house).orElseThrow());
-        assertEquals(1, snapshots.documents(house));
+        assertEquals(1, snapshots.mongoCollection().countDocuments(eq("_id", house.toString())));
 
         assertFalse(scheduled.replaceIfNewer(house, older));
         assertEquals(newer, scheduled.latest(house).orElseThrow());
-        assertEquals(1, snapshots.documents(house));
+        assertEquals(1, snapshots.mongoCollection().countDocuments(eq("_id", house.toString())));
 
         assertFalse(scheduled.replaceIfNewer(house, new ScheduledCommandsMessage(newerAt, List.of())));
         assertEquals(newer, scheduled.latest(house).orElseThrow());
@@ -51,7 +52,7 @@ class MongoLatestScheduledTest {
         assertEquals(empty, scheduled.latest(house).orElseThrow());
         assertFalse(scheduled.replaceIfNewer(house, newer));
         assertEquals(empty, scheduled.latest(house).orElseThrow());
-        assertEquals(1, snapshots.documents(house));
+        assertEquals(1, snapshots.mongoCollection().countDocuments(eq("_id", house.toString())));
     }
 
     @Test
@@ -64,7 +65,7 @@ class MongoLatestScheduledTest {
         assertEquals(message, other.latest(house).orElseThrow());
         assertFalse(other.replaceIfNewer(house, message(message.publishedAt().minusSeconds(1), "fridge", true)));
         assertEquals(message, scheduled.latest(house).orElseThrow());
-        assertEquals(1, snapshots.documents(house));
+        assertEquals(1, snapshots.mongoCollection().countDocuments(eq("_id", house.toString())));
     }
 
     private static ScheduledCommandsMessage message(Instant publishedAt, String target, boolean state) {
