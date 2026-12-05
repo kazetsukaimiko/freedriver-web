@@ -24,7 +24,6 @@ import sys
 import time
 import urllib.error
 import urllib.request
-import uuid
 from datetime import datetime, timezone
 
 
@@ -70,7 +69,10 @@ def lookup_pr(repo: str, sha: str, token: str) -> dict | None:
 
 ACCEPTED = (200, 202)  # 202: saved by the receiver. 200: it already had this delivery id.
 TRANSIENT = (429, 502, 503, 504)
-RETRY_DELAYS = (5, 15, 45)  # seconds before attempts 2, 3 and 4
+# Retries stay off until a repeated delivery id has been seen to start no second
+# turn on the live receiver (kazetsukaimiko/hte-tasks#29). Then: RETRY_DELAYS = RETRY_SCHEDULE.
+RETRY_SCHEDULE = (5, 15, 45)
+RETRY_DELAYS: tuple = ()
 
 
 def signed_request(url: str, secret: str, delivery: str, body: bytes, timestamp: str) -> urllib.request.Request:
@@ -93,6 +95,13 @@ def signed_request(url: str, secret: str, delivery: str, body: bytes, timestamp:
     )
 
 
+def delivery_id(repo: str, run_id: str, run_attempt: str) -> str:
+    """One id for one notice: a re-run of the sender job repeats it, a re-run of the watched run does not."""
+    if not (run_id.isdigit() and run_attempt.isdigit()):
+        raise ValueError("RUN_ID and RUN_ATTEMPT must be numbers")
+    return f"ci.{repo.split('/')[-1]}.{run_id}.{run_attempt}"
+
+
 def deliver(
     url: str,
     secret: str,
@@ -101,12 +110,13 @@ def deliver(
     opener=urllib.request.urlopen,
     sleep=time.sleep,
     clock=time.time,
+    delays: tuple = RETRY_DELAYS,
 ) -> tuple[int | None, int]:
     """POST one notice. Return the accepting or final status (None: no answer) and the attempts used.
 
     Only status codes and error class names are logged, never the URL, secret or a response body.
     """
-    attempts = len(RETRY_DELAYS) + 1
+    attempts = len(delays) + 1
     status: int | None = None
     for attempt in range(1, attempts + 1):
         request = signed_request(url, secret, delivery, body, str(int(clock())))
@@ -129,7 +139,7 @@ def deliver(
             if status not in TRANSIENT:
                 return status, attempt
         if attempt < attempts:
-            sleep(RETRY_DELAYS[attempt - 1])
+            sleep(delays[attempt - 1])
     return status, attempts
 
 
@@ -173,7 +183,7 @@ def _self_test_delivery() -> None:
                 return _Answer(status)
             raise urllib.error.HTTPError(url, int(step), "no", None, None)
 
-        result = deliver(url, secret, delivery, body, opener=opener, sleep=waits.append, clock=lambda: next(ticks))
+        result = deliver(url, secret, delivery, body, opener=opener, sleep=waits.append, clock=lambda: next(ticks), delays=(5, 15, 45))
         return result, seen, runs, waits
 
     result, seen, runs, waits = run(["eof-before", "accept"])
@@ -199,6 +209,14 @@ def _self_test_delivery() -> None:
 
 
 def cmd_self_test() -> None:
+    if delivery_id("o/name", "12", "1") != "ci.name.12.1" or delivery_id("o/name", "12", "2") == "ci.name.12.1":
+        die("self-test: delivery id")
+    for bad in (("", "1"), ("12", ""), ("12", "x")):
+        try:
+            delivery_id("o/name", *bad)
+            die("self-test: delivery id accepted a missing number")
+        except ValueError:
+            pass
     sha = "abc"
     merged = {"state": "closed", "number": 882, "head": {"sha": sha}, "user": {"login": "old"}}
     live = {"state": "open", "number": 883, "head": {"sha": sha}, "user": {"login": "kazetsukaiyuni"}}
@@ -246,12 +264,17 @@ def cmd_run() -> None:
         },
     }
     body = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode()
-    delivery = "d" + uuid.uuid4().hex
+    delivery = delivery_id(repo, os.environ.get("RUN_ID") or "", os.environ.get("RUN_ATTEMPT") or "")
+    # Neither value is secret. They match this send to the receiver's receipt, also when it fails.
+    sent_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    print(json.dumps({"delivery": delivery, "sentAt": sent_at}), flush=True)
     status, attempts = deliver(url, secret, delivery, body)
     print(
         json.dumps(
             {
                 "status": status,
+                "delivery": delivery,
+                "sentAt": sent_at,
                 "attempts": attempts,
                 "repo": repo,
                 "conclusion": payload["data"]["conclusion"],
