@@ -705,7 +705,8 @@ jobs:
 
   keycloak-provision:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Passing runs on main took 30 to 44 minutes; the freedriver-ios checks (#830) add about 10.
+    timeout-minutes: 75
     if: github.repository == 'kazetsukaimiko/freedriver-web'
     permissions:
       contents: read
