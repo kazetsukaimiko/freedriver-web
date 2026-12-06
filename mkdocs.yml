@@ -1,7 +1,7 @@
 site_name: Freedriver
 site_description: Freedriver designs
-site_url: https://kazetsukaimiko.github.io/freedriver-web/
-repo_url: https://github.com/kazetsukaimiko/freedriver-web
+site_url: https://lonewatt.github.io/freedriver-web/
+repo_url: https://github.com/lonewatt/freedriver-web
 docs_dir: docs
 site_dir: site-build
 
